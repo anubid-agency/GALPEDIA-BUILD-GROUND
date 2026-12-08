@@ -1,6 +1,7 @@
 package com.galpedia.app.viewer
 
 import android.app.Activity
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -14,20 +15,23 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.util.LruCache
 import android.util.Size
-import android.view.WindowManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -171,8 +175,10 @@ class GalpediaViewerRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                 add(MediaStore.MediaColumns.RELATIVE_PATH)
+            } else {
+                @Suppress("DEPRECATION")
+                add(MediaStore.MediaColumns.DATA)
             }
-            add(MediaStore.MediaColumns.DATA)
             if (hasDur) add(MediaStore.Video.VideoColumns.DURATION)
         }.toTypedArray()
 
@@ -189,7 +195,10 @@ class GalpediaViewerRepository(private val context: Context) {
                 val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                 } else -1
-                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                @Suppress("DEPRECATION")
+                val dataIdx = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                } else -1
                 val durIdx = if (hasDur) cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
 
                 while (cursor.moveToNext()) {
@@ -197,7 +206,9 @@ class GalpediaViewerRepository(private val context: Context) {
                     if (id == 0L) continue
                     val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) ?: "" else ""
                     val file = if (rawPath.isNotEmpty()) File(rawPath) else null
-                    if (file != null && !file.exists()) continue
+                    if (file != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !file.exists()) {
+                        continue
+                    }
 
                     val name = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
                         ?.takeIf { it.isNotBlank() }
@@ -228,13 +239,13 @@ class GalpediaViewerRepository(private val context: Context) {
                     val bucket = if (bucketIdx >= 0) cursor.getString(bucketIdx) else null
                     val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
                     val folder = inferFolderName(bucket, relPath, rawPath)
-                    val uri = android.content.ContentUris.withAppendedId(collection, id)
+                    val uri = ContentUris.withAppendedId(collection, id)
                     val durMs = if (durIdx >= 0) cursor.getLong(durIdx) else null
                     if (durMs != null && durMs > 0L) durations[id] = durMs
 
-                    val norm = normalizePath(rawPath.ifEmpty { uri.toString() })
-                    if (!outMap.containsKey(norm)) {
-                        outMap[norm] = ViewerMediaItem(
+                    val dedupKey = normalizePath(rawPath.ifEmpty { "$kind:$id" })
+                    if (!outMap.containsKey(dedupKey)) {
+                        outMap[dedupKey] = ViewerMediaItem(
                             id = id,
                             kind = resolvedKind,
                             uri = uri,
@@ -306,7 +317,7 @@ class GalpediaViewerRepository(private val context: Context) {
             h = h xor (b.toLong() and 0xFFL)
             h *= 1099511628211L
         }
-        return if (h == 0L) 1L else kotlin.math.abs(h)
+        return if (h == 0L) 1L else abs(h)
     }
 
     private fun inferFolderName(bucket: String?, relPath: String?, fullPath: String): String {
@@ -513,7 +524,11 @@ class GalpediaViewerRepository(private val context: Context) {
             .filter { item ->
                 if (realFolder(item) != folderName) return@filter false
                 if (binned.contains(item.id)) return@filter false
-                if (item.filePath.isNotEmpty()) File(item.filePath).exists() else true
+                if (item.uri.scheme == "file" || (item.filePath.isNotEmpty() && File(item.filePath).exists())) {
+                    File(item.filePath.ifEmpty { item.uri.path.orEmpty() }).exists()
+                } else {
+                    true
+                }
             }
             .sortedByDescending { it.dateMillis }
     }
@@ -605,6 +620,7 @@ class GalpediaViewerRepository(private val context: Context) {
             }
 
             val base64 = bitmapToBase64Jpeg(sourceBitmap)
+            val usesGeminiEndpoint = cfg.endpoint.isEmpty() || cfg.endpoint.contains("generativelanguage.googleapis.com")
             val targetUrl = if (cfg.endpoint.isNotEmpty()) {
                 cfg.endpoint
             } else {
@@ -617,7 +633,7 @@ class GalpediaViewerRepository(private val context: Context) {
                 connectTimeout = 20_000
                 readTimeout = 30_000
                 setRequestProperty("Content-Type", "application/json")
-                if (cfg.apiKey.isNotEmpty()) {
+                if (cfg.apiKey.isNotEmpty() && !usesGeminiEndpoint) {
                     setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
                 }
             }
@@ -646,7 +662,7 @@ class GalpediaViewerRepository(private val context: Context) {
             val json = JSONObject(bodyStr)
             if (json.has("enhanced_base64") && !json.isNull("enhanced_base64")) {
                 val b64 = json.getString("enhanced_base64")
-                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     ?: throw IllegalStateException("Invalid enhanced image bytes")
                 val saved = writeEnhancedCacheFile(sourceItem.id, bmp)
@@ -666,9 +682,9 @@ class GalpediaViewerRepository(private val context: Context) {
         }
 
     private fun bitmapToBase64Jpeg(bitmap: Bitmap): String {
-        val stream = java.io.ByteArrayOutputStream()
+        val stream = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, 92, stream)
-        return android.util.Base64.encodeToString(stream.toByteArray(), android.util.Base64.NO_WRAP)
+        return Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
     }
 
     private fun writeEnhancedCacheFile(id: Long, bitmap: Bitmap): Uri? {
@@ -682,7 +698,7 @@ class GalpediaViewerRepository(private val context: Context) {
         }
     }
 
-    private fun openStream(item: ViewerMediaItem) = when {
+    private fun openStream(item: ViewerMediaItem): InputStream? = when {
         item.filePath.isNotEmpty() && File(item.filePath).exists() -> File(item.filePath).inputStream()
         else -> context.contentResolver.openInputStream(item.uri)
     }
@@ -777,7 +793,7 @@ object ViewerThumbnailCache {
         return Bitmap.createScaledBitmap(src, max(1, (w * r).toInt()), max(1, (h * r).toInt()), true)
     }
 
-    private fun openInput(context: Context, item: ViewerMediaItem) = when {
+    private fun openInput(context: Context, item: ViewerMediaItem): InputStream? = when {
         item.filePath.isNotEmpty() && File(item.filePath).exists() -> File(item.filePath).inputStream()
         else -> context.contentResolver.openInputStream(item.uri)
     }
