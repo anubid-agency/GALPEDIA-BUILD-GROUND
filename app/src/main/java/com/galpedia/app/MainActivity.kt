@@ -122,6 +122,10 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.galpedia.app.bin.BinActivity
+import com.galpedia.app.folders.FoldersActivity
+import com.galpedia.app.search.SearchActivity
+import com.galpedia.app.viewer.ViewerActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -256,6 +260,7 @@ fun openAllFilesAccessSettings(context: Context) {
         try {
             context.startActivity(intent)
         } catch (_: Exception) {
+            @Suppress("DEPRECATION")
             context.startActivity(
                 Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
@@ -314,6 +319,7 @@ private fun folderFromPath(path: String): String {
     return if (!parent.isNullOrBlank()) parent else "Storage"
 }
 
+@Suppress("DEPRECATION")
 suspend fun scanMediaStoreItems(context: Context): List<GalleryItem> = withContext(Dispatchers.IO) {
     val results = LinkedHashMap<Long, GalleryItem>()
 
@@ -453,6 +459,7 @@ suspend fun scanMediaStoreItems(context: Context): List<GalleryItem> = withConte
     results.values.toList()
 }
 
+@Suppress("DEPRECATION")
 suspend fun scanWalkStorageItems(context: Context, existingItems: List<GalleryItem>): List<GalleryItem> =
     withContext(Dispatchers.IO) {
         if (!hasFullStoragePermission(context)) return@withContext emptyList()
