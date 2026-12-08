@@ -28,7 +28,7 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
-const val BIN_DAYS = 8
+const val BIN_RETENTION_DAYS = 8
 private const val MS_DAY = 24L * 60L * 60L * 1000L
 val BASE_FOLDERS = listOf("Camera", "Screenshot", "Download", "WhatsApp Images")
 
@@ -178,7 +178,7 @@ class GalpediaBinRepository(private val context: Context) {
                 name = resolvedName,
                 dateMillis = base.dateMillis,
                 deletedAtMillis = entry.deletedAt,
-                expiresAtMillis = entry.deletedAt + BIN_DAYS * MS_DAY,
+                expiresAtMillis = entry.deletedAt + BIN_RETENTION_DAYS * MS_DAY,
                 folder = resolvedFolder,
                 sizeBytes = base.sizeBytes,
                 durationMs = base.durationMs ?: durations[base.id]
@@ -478,7 +478,7 @@ class GalpediaBinRepository(private val context: Context) {
         val keep = mutableListOf<LocalBinEntry>()
         val expired = mutableListOf<Long>()
         entries.forEach { e ->
-            if (now - e.deletedAt > BIN_DAYS * MS_DAY) expired.add(e.id)
+            if (now - e.deletedAt > BIN_RETENTION_DAYS * MS_DAY) expired.add(e.id)
             else keep.add(e)
         }
         if (expired.isNotEmpty()) {
