@@ -317,10 +317,14 @@ class GalpediaBinRepository(private val context: Context) {
         }
     }
 
-    private fun normalizeKey(raw: String): String = try {
-        val f = File(raw)
-        if (f.exists()) f.canonicalPath.lowercase(Locale.US) else raw.trim().lowercase(Locale.US)
-    } catch (_: Exception) { raw.trim().lowercase(Locale.US) }
+    private fun normalizeKey(raw: String): String {
+        return try {
+            val f = File(raw)
+            if (f.exists()) f.canonicalPath.lowercase(Locale.US) else raw.trim().lowercase(Locale.US)
+        } catch (_: Exception) {
+            raw.trim().lowercase(Locale.US)
+        }
+    }
 
     private fun inferFolderName(bucket: String?, relPath: String?, fullPath: String): String {
         if (!bucket.isNullOrBlank()) return bucket.trim()
