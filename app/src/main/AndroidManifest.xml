@@ -21,6 +21,10 @@
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
+            android:name=".folders.FoldersActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".viewer.ViewerActivity"
             android:configChanges="orientation|screenSize|screenLayout"
             android:exported="false" />
