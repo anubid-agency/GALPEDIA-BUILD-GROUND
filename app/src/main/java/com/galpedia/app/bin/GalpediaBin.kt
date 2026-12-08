@@ -560,38 +560,57 @@ object BinThumbnailCache {
             decoded
         }
 
-    private fun decodePhotoSample(context: Context, item: BinMediaItem, targetPx: Int): Bitmap? = try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && item.uri.scheme == "content") {
-            try { return context.contentResolver.loadThumbnail(item.uri, Size(targetPx, targetPx), null) } catch (_: Exception) {}
-        }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openInput(context, item)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
-            var sample = 1
-            while (bounds.outHeight / sample > targetPx || bounds.outWidth / sample > targetPx) sample *= 2
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = max(1, sample)
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            openInput(context, item)?.use { BitmapFactory.decodeStream(it, null, opts) }
-        }
-    } catch (_: Exception) { null }
-
-    private fun decodeVideoFrame(context: Context, item: BinMediaItem, targetPx: Int): Bitmap? = try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && item.uri.scheme == "content") {
-            try { return context.contentResolver.loadThumbnail(item.uri, Size(targetPx, targetPx), null) } catch (_: Exception) {}
-        }
-        val retriever = MediaMetadataRetriever()
+    private fun decodePhotoSample(context: Context, item: BinMediaItem, targetPx: Int): Bitmap? {
         try {
-            if (item.filePath.isNotEmpty() && File(item.filePath).exists()) retriever.setDataSource(item.filePath)
-            else retriever.setDataSource(context, item.uri)
-            val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.getFrameAtTime(0L)
-            frame?.let { scaleMax(it, targetPx) }
-        } finally {
-            try { retriever.release() } catch (_: Exception) {}
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && item.uri.scheme == "content") {
+                try {
+                    return context.contentResolver.loadThumbnail(item.uri, Size(targetPx, targetPx), null)
+                } catch (_: Exception) {
+                }
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            openInput(context, item)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            return if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                null
+            } else {
+                var sample = 1
+                while (bounds.outHeight / sample > targetPx || bounds.outWidth / sample > targetPx) sample *= 2
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = max(1, sample)
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                openInput(context, item)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            }
+        } catch (_: Exception) {
+            return null
         }
-    } catch (_: Exception) { null }
+    }
+
+    private fun decodeVideoFrame(context: Context, item: BinMediaItem, targetPx: Int): Bitmap? {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && item.uri.scheme == "content") {
+                try {
+                    return context.contentResolver.loadThumbnail(item.uri, Size(targetPx, targetPx), null)
+                } catch (_: Exception) {
+                }
+            }
+            val retriever = MediaMetadataRetriever()
+            try {
+                if (item.filePath.isNotEmpty() && File(item.filePath).exists()) retriever.setDataSource(item.filePath)
+                else retriever.setDataSource(context, item.uri)
+                val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L)
+                return frame?.let { scaleMax(it, targetPx) }
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+            return null
+        }
+    }
 
     private fun scaleMax(src: Bitmap, maxSide: Int): Bitmap {
         val w = src.width
