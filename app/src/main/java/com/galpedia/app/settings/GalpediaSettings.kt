@@ -91,7 +91,7 @@ import org.json.JSONObject
 import java.util.Locale
 
 const val DEFAULT_BIN_DAYS = 8
-val BASE_FOLDERS = listOf("Camera", "Screenshot", "Download", "WhatsApp Images")
+val SETTINGS_BASE_FOLDERS = listOf("Camera", "Screenshot", "Download", "WhatsApp Images")
 
 data class GalpediaSettingsState(
     val binDays: Int = DEFAULT_BIN_DAYS,
@@ -189,7 +189,7 @@ class GalpediaSettingsRepository(private val context: Context) {
         val hidden = getHiddenFolders().toSet()
         val extra = readStringArray(SettingsKeys.EXTRA)
         val all = LinkedHashSet<String>()
-        all.addAll(BASE_FOLDERS)
+        all.addAll(SETTINGS_BASE_FOLDERS)
         all.addAll(extra)
         return all.filterNot { hidden.contains(it) }
     }
@@ -371,7 +371,7 @@ fun GalpediaSettingsScreen(onBack: () -> Unit = {}) {
                     SectionHeader("Storage & Bin")
                     GroupCard {
                         Column(modifier = Modifier.padding(16.dp)) {
-                            Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Baseline, modifier = Modifier.fillMaxWidth()) {
+                            Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Text("${stats.estMb} MB est.", color = CreamText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 Text("${stats.totalItems} items · ${stats.binCount} in bin", color = DimText, fontSize = 13.sp)
                             }
