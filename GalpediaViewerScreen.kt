@@ -882,4 +882,1461 @@ private fun GalpediaPhotoViewerStage(
     }
 
     fun clampOffset(targetScale: Float, cand: Offset): Offset {
-        if (targetScale <= 1f || stageSize.width <= 0 || stageSize.height <=
+        if (targetScale <= 1f || stageSize.width <= 0 || stageSize.height <= 0) return Offset.Zero
+        val maxX = max(0f, (stageSize.width * (targetScale - 1f)) / 2f)
+        val maxY = max(0f, (stageSize.height * (targetScale - 1f)) / 2f)
+        return Offset(
+            x = cand.x.coerceIn(-maxX, maxX),
+            y = cand.y.coerceIn(-maxY, maxY)
+        )
+    }
+
+    fun stepPhoto(dir: Int) {
+        val idx = photos.indexOfFirst { it.id == item.id }
+        if (idx < 0) {
+            onBack()
+            return
+        }
+        val targetIdx = idx + dir
+        if (targetIdx < 0 || targetIdx >= photos.size) {
+            onToast(if (dir > 0) "Last photo in this folder" else "First photo in this folder")
+            return
+        }
+        scale = 1f
+        offset = Offset.Zero
+        onChangePhoto(photos[targetIdx])
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { stageSize = it }
+            .pointerInput(item.id, photos) {
+                detectTapGestures(
+                    onDoubleTap = { tapOffset ->
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            val nextScale = 2.5f
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val px = tapOffset.x - cx
+                            val py = tapOffset.y - cy
+                            val ratio = nextScale / scale
+                            val nextOff = Offset(
+                                x = px - (px - offset.x) * ratio,
+                                y = py - (py - offset.y) * ratio
+                            )
+                            scale = nextScale
+                            offset = clampOffset(nextScale, nextOff)
+                        }
+                    },
+                    onTap = { barsVisible = !barsVisible },
+                    onLongPress = { onLongPress() }
+                )
+            }
+            .pointerInput(item.id, scale) {
+                var totalDx = 0f
+                var totalDy = 0f
+                detectDragGestures(
+                    onDragStart = {
+                        totalDx = 0f
+                        totalDy = 0f
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        totalDx += dragAmount.x
+                        totalDy += dragAmount.y
+                        if (scale > 1.01f) {
+                            offset = clampOffset(scale, offset + dragAmount)
+                        }
+                    },
+                    onDragEnd = {
+                        if (scale <= 1.02f && abs(totalDx) > 55f && abs(totalDx) > abs(totalDy)) {
+                            stepPhoto(if (totalDx < 0f) 1 else -1)
+                        }
+                    }
+                )
+            }
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                }
+        ) {
+            when {
+                item.kind == ViewerMediaKind.SVG -> {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth(0.7f)
+                            .height(240.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SurfaceDark2)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.Code,
+                                contentDescription = null,
+                                tint = DimText,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("SVG", color = DimText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                bitmap != null -> {
+                    Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = repo.realName(item),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                loadFailed -> {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth(0.7f)
+                            .height(240.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Maroon)
+                    ) {
+                        Text(
+                            text = item.id.toString(),
+                            color = CreamText,
+                            fontSize = 56.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (barsVisible) {
+            Surface(
+                color = Color(0xD9121212),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .padding(horizontal = 8.dp)
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = CreamText)
+                    }
+                    Text(
+                        text = repo.realName(item),
+                        color = CreamText,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 6.dp)
+                    )
+                    IconButton(
+                        onClick = {
+                            isFav = repo.toggleFavourite(item.id)
+                            onToast(if (isFav) "Added to Favourites" else "Removed from Favourites")
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFav) Icons.Default.Star else Icons.Outlined.StarBorder,
+                            contentDescription = "Favourite",
+                            tint = if (isFav) MaroonSoft else CreamText
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onOpenMenu(
+                                listOf(
+                                    MenuAct("Details") {
+                                        val dims = bitmap?.let { "${it.width} \u00D7 ${it.height} px" }
+                                        onShowDetails(dims)
+                                    },
+                                    MenuAct("Set as folder cover") { onSetCover() },
+                                    MenuAct("Move to folder") { onMovePhoto() }
+                                )
+                            )
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = CreamText)
+                    }
+                }
+            }
+
+            Surface(
+                color = Color(0xD9121212),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceAround,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(68.dp)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    PhotoBottomAction(
+                        label = "Share",
+                        icon = { Icon(Icons.Default.Share, contentDescription = null, tint = CreamText, modifier = Modifier.size(20.dp)) },
+                        onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/*"
+                                putExtra(Intent.EXTRA_STREAM, item.uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share"))
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PhotoBottomAction(
+                        label = "Edit",
+                        icon = { Icon(Icons.Default.Crop, contentDescription = null, tint = CreamText, modifier = Modifier.size(20.dp)) },
+                        onClick = onEdit,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PhotoBottomAction(
+                        label = "Enhance",
+                        icon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = CreamText, modifier = Modifier.size(20.dp)) },
+                        onClick = onEnhance,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PhotoBottomAction(
+                        label = "Delete",
+                        icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = CreamText, modifier = Modifier.size(20.dp)) },
+                        onClick = onDelete,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoBottomAction(
+    label: String,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 4.dp)
+    ) {
+        icon()
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(label, color = CreamText, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+/* ==========================================================
+   CROP & ROTATE EDITOR OVERLAY
+   ========================================================== */
+@Composable
+private fun GalpediaCropEditorOverlay(
+    item: ViewerMediaItem,
+    repo: GalpediaViewerRepository,
+    onCancel: () -> Unit,
+    onSaved: (android.net.Uri?) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var baseBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    var rotationDeg by remember(item.id) { mutableIntStateOf(0) }
+    var stageSize by remember { mutableStateOf(IntSize.Zero) }
+    var crop by remember { mutableStateOf(CropBoxState(0.1f, 0.1f, 0.9f, 0.9f)) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(item.id) {
+        baseBitmap = repo.decodeFullBitmap(item, maxSidePx = 2048)
+    }
+
+    val natW = baseBitmap?.width ?: 0
+    val natH = baseBitmap?.height ?: 0
+    val effW = if (rotationDeg % 180 == 0) natW else natH
+    val effH = if (rotationDeg % 180 == 0) natH else natW
+    val pxW = max(1, ((crop.right - crop.left) * effW).roundToInt())
+    val pxH = max(1, ((crop.bottom - crop.top) * effH).roundToInt())
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PureBlack)
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onSizeChanged { stageSize = it }
+                .pointerInput(stageSize) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        if (stageSize.width <= 0 || stageSize.height <= 0) return@detectDragGestures
+                        val dxNorm = dragAmount.x / stageSize.width
+                        val dyNorm = dragAmount.y / stageSize.height
+                        val w = crop.right - crop.left
+                        val h = crop.bottom - crop.top
+                        val nl = (crop.left + dxNorm).coerceIn(0f, 1f - w)
+                        val nt = (crop.top + dyNorm).coerceIn(0f, 1f - h)
+                        crop = CropBoxState(nl, nt, nl + w, nt + h)
+                    }
+                }
+        ) {
+            baseBitmap?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { rotationZ = rotationDeg.toFloat() }
+                )
+            }
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val r = Rect(
+                    left = crop.left * size.width,
+                    top = crop.top * size.height,
+                    right = crop.right * size.width,
+                    bottom = crop.bottom * size.height
+                )
+                val scrim = Color(0x8C000000)
+                drawRect(scrim, Offset.Zero, Size(size.width, r.top))
+                drawRect(scrim, Offset(0f, r.bottom), Size(size.width, size.height - r.bottom))
+                drawRect(scrim, Offset(0f, r.top), Size(r.left, r.height))
+                drawRect(scrim, Offset(r.right, r.top), Size(size.width - r.right, r.height))
+                drawRect(
+                    color = Color.White,
+                    topLeft = r.topLeft,
+                    size = r.size,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+
+            Surface(
+                color = Color(0xB3000000),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+            ) {
+                Text(
+                    text = "$pxW \u00D7 $pxH",
+                    color = CreamText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        Surface(
+            color = Color(0xE6121212),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(60.dp)
+                    .padding(horizontal = 8.dp)
+            ) {
+                TextButton(onClick = onCancel, enabled = !saving) {
+                    Text("Cancel", color = CreamText, fontSize = 16.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { rotationDeg = (rotationDeg + 90) % 360 },
+                        enabled = !saving
+                    ) {
+                        Text("Rotate", color = CreamText, fontSize = 16.sp)
+                    }
+                    TextButton(
+                        onClick = {
+                            rotationDeg = 0
+                            crop = CropBoxState(0.1f, 0.1f, 0.9f, 0.9f)
+                        },
+                        enabled = !saving
+                    ) {
+                        Text("Reset", color = CreamText, fontSize = 16.sp)
+                    }
+                }
+                TextButton(
+                    enabled = !saving && baseBitmap != null,
+                    onClick = {
+                        val bmp = baseBitmap ?: return@TextButton
+                        saving = true
+                        scope.launch {
+                            val uri = repo.saveEditedBitmap(
+                                sourceItem = item,
+                                originalBitmap = bmp,
+                                rotationDeg = rotationDeg,
+                                normLeft = crop.left,
+                                normTop = crop.top,
+                                normWidth = max(0.05f, crop.right - crop.left),
+                                normHeight = max(0.05f, crop.bottom - crop.top)
+                            )
+                            saving = false
+                            onSaved(uri)
+                        }
+                    }
+                ) {
+                    Text(
+                        text = if (saving) "Saving..." else "Save",
+                        color = MaroonSoft,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+/* ==========================================================
+   AI ENHANCE SPLIT COMPARISON OVERLAY
+   ========================================================== */
+@Composable
+private fun GalpediaAiEnhanceOverlay(
+    item: ViewerMediaItem,
+    repo: GalpediaViewerRepository,
+    onConfirmStart: suspend () -> Boolean,
+    onDiscard: () -> Unit,
+    onKeep: (EnhanceOutput?) -> Unit,
+    onError: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var origBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var splitPos by remember { mutableFloatStateOf(0.5f) }
+    var enhanceOutput by remember { mutableStateOf<EnhanceOutput?>(null) }
+    var noteText by remember { mutableStateOf("Configure your AI API endpoint & key in Settings") }
+
+    LaunchedEffect(item.id) {
+        val proceed = onConfirmStart()
+        if (!proceed) {
+            onDiscard()
+            return@LaunchedEffect
+        }
+        val bmp = repo.decodeFullBitmap(item, maxSidePx = 2048)
+        if (bmp == null) {
+            onError("Enhance failed: check API in Settings")
+            return@LaunchedEffect
+        }
+        origBitmap = bmp
+        val cfg = repo.getAiConfig()
+        noteText = if (cfg.endpoint.isEmpty() && cfg.apiKey.isEmpty()) {
+            "No API set in Settings yet — showing preview simulation"
+        } else {
+            "Connected to AI API from Settings"
+        }
+        try {
+            enhanceOutput = repo.runAiEnhance(bmp, item)
+            loading = false
+        } catch (_: Exception) {
+            onError("Enhance failed: check API in Settings")
+        }
+    }
+
+    val afterBitmap = (enhanceOutput as? EnhanceOutput.EnhancedBitmap)?.bitmap ?: origBitmap
+    val afterFilter = (enhanceOutput as? EnhanceOutput.PreviewFilter)?.let { f ->
+        ColorFilter.colorMatrix(
+            ColorMatrix().apply {
+                setToSaturation(f.saturation)
+                val c = f.contrast
+                val b = (f.brightness - 1f) * 255f
+                val t = (1f - c) * 127.5f + b
+                timesAssign(
+                    ColorMatrix(
+                        floatArrayOf(
+                            c, 0f, 0f, 0f, t,
+                            0f, c, 0f, 0f, t,
+                            0f, 0f, c, 0f, t,
+                            0f, 0f, 0f, 1f, 0f
+                        )
+                    )
+                )
+            }
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PureBlack)
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(loading) {
+                    if (!loading) {
+                        detectDragGestures { change, _ ->
+                            change.consume()
+                            if (size.width > 0) {
+                                splitPos = (change.position.x / size.width).coerceIn(0.02f, 0.98f)
+                            }
+                        }
+                    }
+                }
+        ) {
+            origBitmap?.let { orig ->
+                Image(
+                    bitmap = orig.asImageBitmap(),
+                    contentDescription = "Original",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (!loading && afterBitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            clip = true
+                            shape = object : Shape {
+                                override fun createOutline(
+                                    size: Size,
+                                    layoutDirection: LayoutDirection,
+                                    density: Density
+                                ) = Outline.Rectangle(
+                                    Rect(
+                                        left = size.width * splitPos,
+                                        top = 0f,
+                                        right = size.width,
+                                        bottom = size.height
+                                    )
+                                )
+                            }
+                        }
+                ) {
+                    Image(
+                        bitmap = afterBitmap.asImageBitmap(),
+                        contentDescription = "Enhanced",
+                        contentScale = ContentScale.Fit,
+                        colorFilter = afterFilter,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(splitPos) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                if (size.width > 0) {
+                                    splitPos = (change.position.x / size.width).coerceIn(0.02f, 0.98f)
+                                }
+                            }
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val x = size.width * splitPos
+                        drawLine(
+                            color = Color.White,
+                            start = Offset(x, 0f),
+                            end = Offset(x, size.height),
+                            strokeWidth = 3.dp.toPx()
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .graphicsLayer {
+                                translationX = (size.width * splitPos) - 20.dp.toPx()
+                            }
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SwapHoriz,
+                            contentDescription = null,
+                            tint = BgBlack,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = Color(0xBF121212),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, top = 16.dp)
+            ) {
+                Text(
+                    text = "Original",
+                    color = CreamText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+
+            Surface(
+                color = Color(0xBF121212),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(end = 16.dp, top = 16.dp)
+            ) {
+                Text(
+                    text = "Enhanced",
+                    color = CreamText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+
+            if (loading) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x8C000000))
+                ) {
+                    Text(
+                        text = "Enhancing...",
+                        color = CreamText,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = noteText,
+            color = DimText,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
+        )
+
+        Surface(
+            color = Color(0xE6121212),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(60.dp)
+                    .padding(horizontal = 16.dp)
+            ) {
+                TextButton(onClick = onDiscard) {
+                    Text("Discard", color = CreamText, fontSize = 16.sp)
+                }
+                TextButton(
+                    enabled = !loading,
+                    onClick = { scope.launch { onKeep(enhanceOutput) } }
+                ) {
+                    Text("Keep", color = MaroonSoft, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+/* ==========================================================
+   VIDEO PLAYER STAGE (Device Brightness, Volume Boost, VLC Fallback)
+   ========================================================== */
+@Composable
+private fun GalpediaVideoPlayerStage(
+    item: ViewerMediaItem,
+    folderName: String,
+    repo: GalpediaViewerRepository,
+    revision: Int,
+    onBack: () -> Unit,
+    onSwitchVideo: (ViewerMediaItem) -> Unit,
+    onOpenMenu: (List<MenuAct>) -> Unit,
+    onShowDetails: (String?) -> Unit,
+    onMoveVideo: () -> Unit,
+    onToast: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val scope = rememberCoroutineScope()
+
+    var player by remember(item.id) { mutableStateOf<MediaPlayer?>(null) }
+    var enhancer by remember(item.id) { mutableStateOf<LoudnessEnhancer?>(null) }
+    var surfaceReady by remember(item.id) { mutableStateOf(false) }
+    var videoMissing by remember(item.id) { mutableStateOf(false) }
+    var isPlaying by remember(item.id) { mutableStateOf(false) }
+    var positionSec by remember(item.id) { mutableStateOf(0.0) }
+    var durationSec by remember(item.id) { mutableStateOf(0.0) }
+    var videoDims by remember(item.id) { mutableStateOf<String?>(null) }
+
+    var controlsVisible by remember(item.id) { mutableStateOf(true) }
+    var screenLocked by remember(item.id) { mutableStateOf(false) }
+    var unlockPillVisible by remember(item.id) { mutableStateOf(false) }
+
+    var speed by remember(item.id) { mutableFloatStateOf(1f) }
+    var fitMode by remember(item.id) { mutableIntStateOf(0) } // 0 = Fit, 1 = Fill, 2 = Stretch
+    var rotated by remember(item.id) { mutableStateOf(false) }
+
+    var volumePct by remember { mutableIntStateOf(100) }
+    var brightnessPct by remember {
+        mutableIntStateOf(activity?.let { DeviceBrightnessController.getCurrentBrightnessPct(it) } ?: 100)
+    }
+    var hudIcon by remember { mutableStateOf("volume-high") }
+    var hudFraction by remember { mutableFloatStateOf(0.5f) }
+    var hudLabel by remember { mutableStateOf("100%") }
+    var hudVisible by remember { mutableStateOf(false) }
+
+    val nextEpisode = remember(revision, item.id) {
+        findNextEpisodeItem(item, repo.allItems(), repo.binIds())
+    }
+
+    fun showHud(icon: String, frac: Float, label: String) {
+        hudIcon = icon
+        hudFraction = frac.coerceIn(0f, 1f)
+        hudLabel = label
+        hudVisible = true
+    }
+
+    LaunchedEffect(hudVisible, hudLabel) {
+        if (hudVisible) {
+            delay(900L)
+            hudVisible = false
+        }
+    }
+
+    LaunchedEffect(controlsVisible, isPlaying, screenLocked, item.id) {
+        if (controlsVisible && isPlaying && !screenLocked) {
+            delay(3000L)
+            controlsVisible = false
+        }
+    }
+
+    fun launchVlcOrDownloadPrompt(reasonPrompt: String) {
+        scope.launch {
+            if (VlcEngineBridge.isVlcInstalled(context)) {
+                val posMs = (positionSec * 1000.0).toLong().coerceAtLeast(0L)
+                try {
+                    context.startActivity(VlcEngineBridge.buildVlcPlayIntent(item, posMs))
+                } catch (_: Exception) {
+                    onToast("Could not open VLC")
+                }
+            } else {
+                val install = confirmDlg(
+                    title = "VLC Engine Needed",
+                    text = "$reasonPrompt Download VLC to play or handle this video?",
+                    ok = "Download VLC"
+                )
+                if (install) {
+                    try {
+                        context.startActivity(VlcEngineBridge.buildVlcDownloadIntent())
+                    } catch (_: Exception) {
+                        context.startActivity(VlcEngineBridge.buildVlcWebFallbackIntent())
+                    }
+                }
+            }
+        }
+    }
+
+    fun applyBoostVolume(pct: Int) {
+        val nextPct = setSystemStreamVolumePct(context, pct)
+        volumePct = nextPct
+        try {
+            val mp = player ?: return
+            if (nextPct <= 100) {
+                val v = (nextPct / 100f).coerceIn(0f, 1f)
+                mp.setVolume(v, v)
+                enhancer?.enabled = false
+            } else {
+                mp.setVolume(1f, 1f)
+                val extraFraction = (nextPct - 100) / 100f
+                val gainMb = (extraFraction * 2000).roundToInt().coerceIn(0, 3000)
+                if (enhancer == null) {
+                    enhancer = LoudnessEnhancer(mp.audioSessionId)
+                }
+                enhancer?.setTargetGain(gainMb)
+                enhancer?.enabled = gainMb > 0
+            }
+        } catch (_: Exception) {
+        }
+        val icon = when {
+            nextPct == 0 -> "volume-xmark"
+            nextPct < 60 -> "volume-low"
+            else -> "volume-high"
+        }
+        showHud(icon, nextPct / 200f, "$nextPct%")
+    }
+
+    fun applyRealBrightness(pct: Int) {
+        val clamped = if (activity != null) {
+            DeviceBrightnessController.setWindowBrightnessPct(activity, pct)
+        } else {
+            pct.coerceIn(10, 100)
+        }
+        brightnessPct = clamped
+        showHud("sun", clamped / 100f, "$clamped%")
+    }
+
+    DisposableEffect(item.id) {
+        val localFile = if (item.filePath.isNotEmpty()) File(item.filePath) else null
+        val fileExistsOnDisk = when {
+            localFile != null -> localFile.exists()
+            item.uri.scheme == "file" -> item.uri.path?.let { File(it).exists() } ?: false
+            else -> true
+        }
+
+        val mp = MediaPlayer().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            setOnPreparedListener { p ->
+                val dur = p.duration.coerceAtLeast(0) / 1000.0
+                durationSec = dur
+                repo.setDurationMs(item.id, p.duration.toLong())
+                if (p.videoWidth > 0 && p.videoHeight > 0) {
+                    videoDims = "${p.videoWidth} \u00D7 ${p.videoHeight} px"
+                }
+                val savedSec = repo.getVideoPositionSec(item.id)
+                if (savedSec > 0.0 && savedSec < dur - 1.0) {
+                    p.seekTo((savedSec * 1000.0).toInt())
+                    positionSec = savedSec
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && p.playbackParams != null) {
+                    try {
+                        p.playbackParams = p.playbackParams.setSpeed(speed)
+                    } catch (_: Exception) {
+                    }
+                }
+                p.start()
+                isPlaying = true
+            }
+            setOnVideoSizeChangedListener { _, w, h ->
+                if (w > 0 && h > 0) videoDims = "$w \u00D7 $h px"
+            }
+            setOnCompletionListener {
+                repo.clearVideoPosition(item.id)
+                isPlaying = false
+                if (nextEpisode != null) {
+                    onSwitchVideo(nextEpisode)
+                } else {
+                    controlsVisible = true
+                }
+            }
+            setOnErrorListener { _, _, _ ->
+                videoMissing = !fileExistsOnDisk
+                isPlaying = false
+                if (fileExistsOnDisk) {
+                    launchVlcOrDownloadPrompt("Built-in playback failed for this video.")
+                }
+                true
+            }
+            if (!fileExistsOnDisk) {
+                videoMissing = true
+            } else {
+                try {
+                    if (localFile != null && localFile.exists()) {
+                        setDataSource(localFile.absolutePath)
+                    } else {
+                        setDataSource(context, item.uri)
+                    }
+                    prepareAsync()
+                } catch (_: Exception) {
+                    videoMissing = true
+                    onToast("Could not load video source")
+                }
+            }
+        }
+        player = mp
+
+        onDispose {
+            try {
+                if (mp.isPlaying) {
+                    repo.saveVideoPositionSec(item.id, mp.currentPosition / 1000.0)
+                }
+            } catch (_: Exception) {
+            }
+            try { enhancer?.release() } catch (_: Exception) {}
+            try { mp.release() } catch (_: Exception) {}
+            player = null
+            enhancer = null
+        }
+    }
+
+    LaunchedEffect(isPlaying, player, item.id) {
+        while (isPlaying) {
+            delay(1000L)
+            val mp = player ?: break
+            try {
+                if (mp.isPlaying) {
+                    val cur = mp.currentPosition / 1000.0
+                    positionSec = cur
+                    if ((cur * 10.0).toInt() % 50 == 0) {
+                        repo.saveVideoPositionSec(item.id, cur)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    val fitLabel = when (fitMode) {
+        1 -> "Fill"
+        2 -> "Stretch"
+        else -> "Fit"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PureBlack)
+            .graphicsLayer {
+                rotationZ = if (rotated) 90f else 0f
+            }
+            .pointerInput(item.id, screenLocked, videoMissing) {
+                if (videoMissing || screenLocked) return@pointerInput
+                var side = "right"
+                var startVal = 100
+                var mode: String? = null
+                var accDy = 0f
+                var accDx = 0f
+
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        side = if (offset.x < size.width / 2f) "left" else "right"
+                        startVal = if (side == "right") volumePct else brightnessPct
+                        mode = null
+                        accDy = 0f
+                        accDx = 0f
+                    },
+                    onDrag = { change, drag ->
+                        change.consume()
+                        accDx += drag.x
+                        accDy += drag.y
+                        if (mode == null && (abs(accDy) > 12f || abs(accDx) > 12f)) {
+                            mode = if (abs(accDy) > abs(accDx)) {
+                                if (side == "right") "volume" else "brightness"
+                            } else {
+                                "ignore"
+                            }
+                        }
+                        val h = max(1f, size.height * 0.65f)
+                        if (mode == "volume") {
+                            val delta = (-accDy / h) * 200f
+                            applyBoostVolume((startVal + delta).roundToInt())
+                        } else if (mode == "brightness") {
+                            val delta = (-accDy / h) * 90f
+                            applyRealBrightness((startVal + delta).roundToInt())
+                        }
+                    }
+                )
+            }
+            .pointerInput(item.id, screenLocked, videoMissing) {
+                if (videoMissing || screenLocked) return@pointerInput
+                detectTapGestures(
+                    onDoubleTap = { tap ->
+                        val mp = player ?: return@detectTapGestures
+                        val deltaMs = if (tap.x < size.width / 2f) -10_000 else 10_000
+                        val target = (mp.currentPosition + deltaMs).coerceIn(0, mp.duration.coerceAtLeast(0))
+                        mp.seekTo(target)
+                        positionSec = target / 1000.0
+                        controlsVisible = true
+                    },
+                    onTap = {
+                        controlsVisible = !controlsVisible
+                    }
+                )
+            }
+    ) {
+        if (!videoMissing) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                surfaceReady = true
+                                player?.setDisplay(holder)
+                            }
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                player?.setDisplay(holder)
+                            }
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                surfaceReady = false
+                                try { player?.setDisplay(null) } catch (_: Exception) {}
+                            }
+                        })
+                    }
+                },
+                update = { sv ->
+                    if (surfaceReady) {
+                        try { player?.setDisplay(sv.holder) } catch (_: Exception) {}
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (videoMissing) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize().padding(24.dp)
+            ) {
+                Text(
+                    text = "This video file is missing",
+                    color = DimText,
+                    fontSize = 18.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(8.dp)
+                    .size(44.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+        } else if (!screenLocked) {
+            if (controlsVisible) {
+                Surface(
+                    color = Color(0xA6121212),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .padding(horizontal = 8.dp)
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = CreamText)
+                        }
+                        Text(
+                            text = parseShowEpisodeTitle(repo.realName(item)),
+                            color = CreamText,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 4.dp)
+                        )
+                        IconButton(
+                            onClick = {
+                                onOpenMenu(
+                                    listOf(
+                                        MenuAct("Details") { onShowDetails(videoDims) },
+                                        MenuAct("Move to folder") { onMoveVideo() },
+                                        MenuAct("Play in VLC / Download") {
+                                            launchVlcOrDownloadPrompt("Use VLC player for this video.")
+                                        }
+                                    )
+                                )
+                            },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = CreamText)
+                        }
+                    }
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 16.dp)
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xA6121212))
+                        .clickable {
+                            screenLocked = true
+                            unlockPillVisible = false
+                            controlsVisible = false
+                        }
+                ) {
+                    Icon(Icons.Default.LockOpen, contentDescription = "Lock screen", tint = CreamText, modifier = Modifier.size(20.dp))
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(60.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99121212))
+                            .clickable {
+                                val mp = player ?: return@clickable
+                                val t = max(0, mp.currentPosition - 10_000)
+                                mp.seekTo(t)
+                                positionSec = t / 1000.0
+                                controlsVisible = true
+                            }
+                    ) {
+                        Icon(Icons.Default.Replay10, contentDescription = "Back 10 seconds", tint = Color.White, modifier = Modifier.size(34.dp))
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(80.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xA6121212))
+                            .clickable {
+                                val mp = player ?: return@clickable
+                                if (mp.isPlaying) {
+                                    mp.pause()
+                                    isPlaying = false
+                                    repo.saveVideoPositionSec(item.id, mp.currentPosition / 1000.0)
+                                    controlsVisible = true
+                                } else {
+                                    mp.start()
+                                    isPlaying = true
+                                    controlsVisible = true
+                                }
+                            }
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(60.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99121212))
+                            .clickable {
+                                val mp = player ?: return@clickable
+                                val t = min(mp.duration.coerceAtLeast(0), mp.currentPosition + 10_000)
+                                mp.seekTo(t)
+                                positionSec = t / 1000.0
+                                controlsVisible = true
+                            }
+                    ) {
+                        Icon(Icons.Default.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(34.dp))
+                    }
+                }
+
+                Surface(
+                    color = Color(0xC7121212),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp, bottom = 4.dp)
+                        ) {
+                            Text(
+                                text = formatViewerTime(positionSec),
+                                color = CreamText,
+                                fontSize = 12.sp,
+                                modifier = Modifier.width(44.dp),
+                                textAlign = TextAlign.Center
+                            )
+
+                            val frac = if (durationSec > 0.0) (positionSec / durationSec).toFloat().coerceIn(0f, 1f) else 0f
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(24.dp)
+                                    .padding(horizontal = 8.dp)
+                                    .pointerInput(durationSec) {
+                                        detectTapGestures { pos ->
+                                            val mp = player ?: return@detectTapGestures
+                                            if (durationSec > 0.0 && size.width > 0) {
+                                                val f = (pos.x / size.width).coerceIn(0f, 1f)
+                                                val targetMs = (f * durationSec * 1000.0).toInt()
+                                                mp.seekTo(targetMs)
+                                                positionSec = targetMs / 1000.0
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(durationSec) {
+                                        detectDragGestures { change, _ ->
+                                            change.consume()
+                                            val mp = player ?: return@detectDragGestures
+                                            if (durationSec > 0.0 && size.width > 0) {
+                                                val f = (change.position.x / size.width).coerceIn(0f, 1f)
+                                                val targetMs = (f * durationSec * 1000.0).toInt()
+                                                mp.seekTo(targetMs)
+                                                positionSec = targetMs / 1000.0
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Color(0x4DFFFFFF))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(frac)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(MaroonSoft)
+                                )
+                            }
+
+                            Text(
+                                text = formatViewerTime(durationSec),
+                                color = CreamText,
+                                fontSize = 12.sp,
+                                modifier = Modifier.width(44.dp),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        val mp = player ?: return@IconButton
+                                        if (mp.isPlaying) {
+                                            mp.pause()
+                                            isPlaying = false
+                                        } else {
+                                            mp.start()
+                                            isPlaying = true
+                                        }
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = CreamText,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    enabled = nextEpisode != null,
+                                    onClick = { nextEpisode?.let { onSwitchVideo(it) } },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SkipNext,
+                                        contentDescription = "Next episode",
+                                        tint = if (nextEpisode != null) CreamText else CreamText.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { fitMode = (fitMode + 1) % 3 }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(Icons.Default.Expand, contentDescription = null, tint = CreamText, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(fitLabel, color = CreamText, fontSize = 13.sp)
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            scope.launch {
+                                                val chosen = choiceDlg(
+                                                    "Speed",
+                                                    listOf("0.5", "0.75", "1", "1.25", "1.5", "2").map {
+                                                        ChoiceOpt(it, "${it}x")
+                                                    }
+                                                ) ?: return@launch
+                                                val spd = chosen.toFloatOrNull() ?: 1f
+                                                speed = spd
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                                    try {
+                                                        player?.playbackParams = player?.playbackParams?.setSpeed(spd)
+                                                    } catch (_: Exception) {
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    val lbl = if (speed == speed.toInt().toFloat()) "${speed.toInt()}x" else "${speed}x"
+                                    Text(lbl, color = CreamText, fontSize = 14.sp)
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        rotated = !rotated
+                                        if (activity != null) {
+                                            activity.requestedOrientation = if (rotated) {
+                                                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                            } else {
+                                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Default.ScreenLockRotation, contentDescription = "Rotate", tint = CreamText, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(unlockPillVisible) {
+                        detectTapGestures { offset ->
+                            val midY = size.height / 2f
+                            val inLockArea = offset.x < 140.dp.toPx() && abs(offset.y - midY) < 90.dp.toPx()
+                            unlockPillVisible = if (inLockArea) !unlockPillVisible else false
+                        }
+                    }
+            ) {
+                if (unlockPillVisible) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 16.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0xE0121212))
+                            .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(24.dp))
+                            .clickable {
+                                screenLocked = false
+                                unlockPillVisible = false
+                                controlsVisible = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = MaroonSoft, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Tap to Unlock", color = CreamText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        if (hudVisible) {
+            Surface(
+                color = Color(0xD9121212),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(min = 120.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp)
+                ) {
+                    Icon(
+                        imageVector = when (hudIcon) {
+                            "sun" -> Icons.Default.WbSunny
+                            "volume-xmark" -> Icons.Default.VolumeOff
+                            else -> Icons.Default.VolumeUp
+                        },
+                        contentDescription = null,
+                        tint = CreamText,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(100.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0x40FFFFFF))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(100.dp * hudFraction)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(MaroonSoft)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(hudLabel, color = CreamText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
