@@ -800,7 +800,7 @@ private suspend fun loadPhotoThumbnail(
     val sampleSize = calculateSampleSize(bounds, reqPx, reqPx)
     val decodeOpts = BitmapFactory.Options().apply {
         inSampleSize = sampleSize
-        preferredConfig = Bitmap.Config.RGB_565
+        inPreferredConfig = Bitmap.Config.RGB_565
     }
 
     val bitmap = try {
