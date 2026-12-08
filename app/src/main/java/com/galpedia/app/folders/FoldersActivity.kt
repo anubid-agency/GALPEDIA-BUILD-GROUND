@@ -8,7 +8,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,9 +43,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.galpedia.app.viewer.GalpediaViewerRepository
+import com.galpedia.app.GalleryItem
+import com.galpedia.app.readBinEntries
+import com.galpedia.app.readLockedFolderNames
+import com.galpedia.app.scanMediaStoreItems
 import com.galpedia.app.viewer.ViewerActivity
-import com.galpedia.app.viewer.ViewerMediaItem
 
 private val MaroonSoft = Color(0xFFC2415A)
 private val BgBlack = Color(0xFF121212)
@@ -76,42 +77,66 @@ class FoldersActivity : ComponentActivity() {
                     initialFolder = initialFolder,
                     onBack = { finish() },
                     onOpenItem = { item ->
-                        val i = Intent(this, ViewerActivity::class.java).apply {
-                            putExtra("media_id", item.id)
-                            putExtra("folder_name", repoFolder(item))
+                        val intent = Intent(this, ViewerActivity::class.java).apply {
+                            putExtra("id", item.id)
+                            putExtra("uri", item.uriString)
+                            putExtra("path", item.filePath)
+                            putExtra("name", item.name)
+                            putExtra("type", item.type.name)
+                            putExtra("folder_name", item.folder)
                         }
-                        startActivity(i)
+                        startActivity(intent)
                     }
                 )
             }
         }
     }
-
-    private fun repoFolder(item: ViewerMediaItem): String = item.folder
 }
 
 @Composable
 private fun FoldersScreen(
     initialFolder: String?,
     onBack: () -> Unit,
-    onOpenItem: (ViewerMediaItem) -> Unit
+    onOpenItem: (GalleryItem) -> Unit
 ) {
     val context = LocalContext.current
-    val repo = remember(context) { GalpediaViewerRepository(context) }
-    var folders by remember { mutableStateOf<List<String>>(emptyList()) }
+    var allVisibleItems by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var selectedFolder by remember { mutableStateOf(initialFolder) }
-    var items by remember { mutableStateOf<List<ViewerMediaItem>>(emptyList()) }
 
-    LaunchedEffect(selectedFolder) {
-        repo.scanMedia()
-        val names = repo.folderNames()
-        folders = names
-        val active = selectedFolder?.takeIf { f -> names.any { it.equals(f, ignoreCase = true) } }
-        if (active != null) {
-            selectedFolder = active
-            items = repo.visibleInFolder(active)
+    LaunchedEffect(Unit) {
+        val binIds = readBinEntries(context).map { it.id }.toSet()
+        val locked = readLockedFolderNames(context)
+        val scanned = scanMediaStoreItems(context).filter { item ->
+            !binIds.contains(item.id) && !locked.contains(item.folder)
+        }
+        allVisibleItems = scanned
+        val matched = selectedFolder?.let { target ->
+            scanned.firstOrNull { it.folder.equals(target, ignoreCase = true) }?.folder
+        }
+        if (matched != null) {
+            selectedFolder = matched
+        }
+    }
+
+    val folders: List<String> = remember(allVisibleItems) {
+        allVisibleItems
+            .map { it.folder }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+    }
+
+    val activeFolder: String? = selectedFolder?.takeIf { current ->
+        folders.any { it.equals(current, ignoreCase = true) }
+    }
+
+    val folderItems: List<GalleryItem> = remember(allVisibleItems, activeFolder) {
+        if (activeFolder == null) {
+            emptyList()
         } else {
-            items = emptyList()
+            allVisibleItems
+                .filter { it.folder.equals(activeFolder, ignoreCase = true) }
+                .sortedByDescending { it.date.time }
         }
     }
 
@@ -130,7 +155,7 @@ private fun FoldersScreen(
         ) {
             IconButton(
                 onClick = {
-                    if (selectedFolder != null && initialFolder == null) {
+                    if (activeFolder != null && initialFolder == null) {
                         selectedFolder = null
                     } else {
                         onBack()
@@ -140,7 +165,7 @@ private fun FoldersScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = CreamText)
             }
             Text(
-                text = selectedFolder ?: "Folders",
+                text = activeFolder ?: "Folders",
                 color = CreamText,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -149,15 +174,14 @@ private fun FoldersScreen(
             )
         }
 
-        val active = selectedFolder
-        if (active == null) {
+        if (activeFolder == null) {
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(folders) { folder ->
-                    val count = repo.visibleInFolder(folder).size
+                items(items = folders, key = { folder -> folder }) { folder ->
+                    val count = allVisibleItems.count { it.folder.equals(folder, ignoreCase = true) }
                     Surface(
                         color = SurfaceDark,
                         shape = RoundedCornerShape(14.dp),
@@ -187,7 +211,7 @@ private fun FoldersScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(items, key = { it.id }) { item ->
+                items(items = folderItems, key = { item -> item.id }) { item ->
                     Surface(
                         color = SurfaceDark,
                         shape = RoundedCornerShape(12.dp),
@@ -202,7 +226,7 @@ private fun FoldersScreen(
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
                         ) {
                             Text(
-                                text = repo.realName(item),
+                                text = item.name,
                                 color = CreamText,
                                 fontSize = 15.sp,
                                 maxLines = 1,
