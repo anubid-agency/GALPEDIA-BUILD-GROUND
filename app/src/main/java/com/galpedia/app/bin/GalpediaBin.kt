@@ -43,14 +43,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.MoreVert
@@ -97,6 +96,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.ParsePosition
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -230,12 +230,14 @@ class GalpediaBinRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                 add(MediaStore.MediaColumns.RELATIVE_PATH)
+            } else {
+                @Suppress("DEPRECATION")
+                add(MediaStore.MediaColumns.DATA)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 add(MediaStore.MediaColumns.IS_TRASHED)
                 add(MediaStore.MediaColumns.DATE_EXPIRES)
             }
-            add(MediaStore.MediaColumns.DATA)
             if (hasDur) add(MediaStore.Video.VideoColumns.DURATION)
         }.toTypedArray()
 
@@ -259,7 +261,8 @@ class GalpediaBinRepository(private val context: Context) {
                 val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) else -1
                 val trashedIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED) else -1
                 val expiresIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) c.getColumnIndex(MediaStore.MediaColumns.DATE_EXPIRES) else -1
-                val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                @Suppress("DEPRECATION")
+                val dataIdx = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) c.getColumnIndex(MediaStore.MediaColumns.DATA) else -1
                 val durIdx = if (hasDur) c.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
 
                 while (c.moveToNext()) {
@@ -430,6 +433,20 @@ class GalpediaBinRepository(private val context: Context) {
         return combined.filterNot { hidden.contains(it) }
     }
 
+    private fun parseDateMillis(raw: String): Long? {
+        val formats = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "EEE MMM dd HH:mm:ss zzz yyyy"
+        )
+        for (pattern in formats) {
+            val parser = SimpleDateFormat(pattern, Locale.US)
+            val parsed = parser.parse(raw, ParsePosition(0))
+            if (parsed != null) return parsed.time
+        }
+        return null
+    }
+
     private fun getLocalBin(): List<LocalBinEntry> {
         val arr = readJsonArray(BinStorageKeys.BIN)
         val out = mutableListOf<LocalBinEntry>()
@@ -441,7 +458,8 @@ class GalpediaBinRepository(private val context: Context) {
             val ts = when (rawDeleted) {
                 is Number -> rawDeleted.toLong()
                 is String -> rawDeleted.toLongOrNull()
-                    ?: try { Date(rawDeleted).time } catch (_: Exception) { System.currentTimeMillis() }
+                    ?: parseDateMillis(rawDeleted)
+                    ?: System.currentTimeMillis()
                 else -> System.currentTimeMillis()
             }
             out.add(LocalBinEntry(id, ts))
@@ -785,7 +803,7 @@ fun GalpediaBinScreen(onNavigateBack: () -> Unit = {}) {
             Surface(color = BgBlack, modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(56.dp).padding(start = 12.dp, end = 8.dp)) {
                     IconButton(onClick = { if (!handleBack()) activity?.finish() ?: onNavigateBack() }, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = CreamText)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = CreamText)
                     }
                     Text(
                         text = if (selecting) selectedKeys.size.toString() else "Bin",
