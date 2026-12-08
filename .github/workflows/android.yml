@@ -25,8 +25,5 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
-
       - name: Assemble debug APK
-        run: ./gradlew assembleDebug
+        run: gradle assembleDebug
