@@ -1,5 +1,6 @@
 package com.galpedia.app.folders
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.galpedia.app.GalleryItem
+import com.galpedia.app.MainActivity
 import com.galpedia.app.readBinEntries
 import com.galpedia.app.readLockedFolderNames
 import com.galpedia.app.scanMediaStoreItems
@@ -100,6 +102,12 @@ private fun FoldersScreen(
     onOpenItem: (GalleryItem) -> Unit
 ) {
     val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        context.startActivity(Intent(context, MainActivity::class.java))
+        (context as? Activity)?.finish()
+    }
+
     var allVisibleItems by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var selectedFolder by remember { mutableStateOf(initialFolder) }
 
