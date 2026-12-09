@@ -465,7 +465,9 @@ fun GalpediaViewerScreen(
                             }
                         }
                     },
-                    onToast = ::toast
+                    onToast = ::toast,
+                    onConfirm = { t, x, o -> confirmDlg(t, x, o) },
+                    onChoice = { t, opts -> choiceDlg(t, opts) }
                 )
             } else {
                 GalpediaPhotoViewerStage(
@@ -1594,7 +1596,9 @@ private fun GalpediaVideoPlayerStage(
     onOpenMenu: (List<MenuAct>) -> Unit,
     onShowDetails: (String?) -> Unit,
     onMoveVideo: () -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    onConfirm: suspend (String, String, String) -> Boolean,
+    onChoice: suspend (String, List<ChoiceOpt>) -> String?
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -1661,10 +1665,10 @@ private fun GalpediaVideoPlayerStage(
                     onToast("Could not open VLC")
                 }
             } else {
-                val install = confirmDlg(
-                    title = "VLC Engine Needed",
-                    text = "$reasonPrompt Download VLC to play or handle this video?",
-                    ok = "Download VLC"
+                val install = onConfirm(
+                    "VLC Engine Needed",
+                    "$reasonPrompt Download VLC to play or handle this video?",
+                    "Download VLC"
                 )
                 if (install) {
                     try {
@@ -2218,7 +2222,7 @@ private fun GalpediaVideoPlayerStage(
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             scope.launch {
-                                                val chosen = choiceDlg(
+                                                val chosen = onChoice(
                                                     "Speed",
                                                     listOf("0.5", "0.75", "1", "1.25", "1.5", "2").map {
                                                         ChoiceOpt(it, "${it}x")
@@ -2228,7 +2232,7 @@ private fun GalpediaVideoPlayerStage(
                                                 speed = spd
                                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                                                     try {
-                                                        player?.playbackParams = player?.playbackParams?.setSpeed(spd)
+                                                        player?.let { it.playbackParams = it.playbackParams.setSpeed(spd) }
                                                     } catch (_: Exception) {
                                                     }
                                                 }
