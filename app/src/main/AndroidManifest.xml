@@ -30,6 +30,10 @@
         </activity>
 
         <activity
+            android:name=".MainActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".viewer.ViewerActivity"
             android:configChanges="orientation|screenSize|screenLayout"
             android:exported="false" />
