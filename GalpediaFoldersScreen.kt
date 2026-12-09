@@ -1,3 +1,6 @@
+
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.galpedia.app.folders
 
 import android.Manifest
@@ -379,7 +382,7 @@ fun GalpediaFoldersScreen(
     /* ---------- Async Dialog Helpers ---------- */
     suspend fun confirmAsync(
         title: String,
-        text: String,
+        text: String = "",
         ok: String = "OK",
         cancel: String = "Cancel"
     ): Boolean = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
