@@ -1,5 +1,7 @@
 package com.galpedia.app.folders
 
+import android.Manifest
+import android.os.Build
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
