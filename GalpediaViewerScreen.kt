@@ -1,6 +1,5 @@
 package com.galpedia.app.viewer
 
-import android.os.Build
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -8,6 +7,7 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.SurfaceHolder
@@ -23,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Crop
@@ -374,7 +376,7 @@ fun GalpediaViewerScreen(
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch {
-                    repo.scanMedia()
+                    repo.scanMedia(force = true)
                     revision++
                 }
             }
@@ -384,7 +386,7 @@ fun GalpediaViewerScreen(
     }
 
     LaunchedEffect(initialMediaId) {
-        repo.scanMedia()
+        repo.scanMedia(force = false)
         val found = if (initialMediaId > 0L) repo.byId(initialMediaId) else null
         if (found == null || repo.binIds().contains(found.id)) {
             closeViewer()
@@ -840,7 +842,7 @@ fun GalpediaViewerScreen(
 }
 
 /* ==========================================================
-   PHOTO VIEWER STAGE (Pinch Zoom, Pan, Double-Tap, Swipe)
+   PHOTO / SVG / LOTTIE VIEWER STAGE (Pinch, Pan, Swipe)
    ========================================================== */
 @Composable
 private fun GalpediaPhotoViewerStage(
@@ -874,9 +876,11 @@ private fun GalpediaPhotoViewerStage(
     var loadFailed by remember(item.id) { mutableStateOf(false) }
     var isFav by remember(revision, item.id) { mutableStateOf(repo.getFavIds().contains(item.id)) }
 
+    val supportsRasterEdit = item.kind == ViewerMediaKind.PHOTO
+
     LaunchedEffect(item.id) {
         loadFailed = false
-        if (item.kind == ViewerMediaKind.SVG) {
+        if (!supportsRasterEdit) {
             bitmap = null
         } else {
             val loaded = repo.decodeFullBitmap(item, maxSidePx = 2048)
@@ -902,7 +906,7 @@ private fun GalpediaPhotoViewerStage(
         }
         val targetIdx = idx + dir
         if (targetIdx < 0 || targetIdx >= photos.size) {
-            onToast(if (dir > 0) "Last photo in this folder" else "First photo in this folder")
+            onToast(if (dir > 0) "Last item in this folder" else "First item in this folder")
             return
         }
         scale = 1f
@@ -915,7 +919,7 @@ private fun GalpediaPhotoViewerStage(
             .fillMaxSize()
             .clipToBounds()
             .onSizeChanged { stageSize = it }
-            .pointerInput(item.id, photos) {
+            .pointerInput(item.id) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
                         if (scale > 1.05f) {
@@ -940,28 +944,38 @@ private fun GalpediaPhotoViewerStage(
                     onLongPress = { onLongPress() }
                 )
             }
-            .pointerInput(item.id, scale) {
-                var totalDx = 0f
-                var totalDy = 0f
-                detectDragGestures(
-                    onDragStart = {
-                        totalDx = 0f
-                        totalDy = 0f
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        totalDx += dragAmount.x
-                        totalDy += dragAmount.y
-                        if (scale > 1.01f) {
-                            offset = clampOffset(scale, offset + dragAmount)
-                        }
-                    },
-                    onDragEnd = {
-                        if (scale <= 1.02f && abs(totalDx) > 55f && abs(totalDx) > abs(totalDy)) {
-                            stepPhoto(if (totalDx < 0f) 1 else -1)
+            .pointerInput(item.id, photos) {
+                var accumDx = 0f
+                var accumDy = 0f
+                detectTransformGestures(panZoomLock = false) { centroid, pan, zoom, _ ->
+                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                    if (nextScale > 1.01f || scale > 1.01f) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val px = centroid.x - cx
+                        val py = centroid.y - cy
+                        val ratio = if (scale > 0f) nextScale / scale else 1f
+                        val zoomedOff = Offset(
+                            x = px - (px - offset.x) * ratio,
+                            y = py - (py - offset.y) * ratio
+                        )
+                        scale = nextScale
+                        offset = clampOffset(nextScale, zoomedOff + pan)
+                        accumDx = 0f
+                        accumDy = 0f
+                    } else {
+                        scale = 1f
+                        offset = Offset.Zero
+                        accumDx += pan.x
+                        accumDy += pan.y
+                        if (abs(accumDx) > 70f && abs(accumDx) > abs(accumDy) * 1.4f) {
+                            val dir = if (accumDx < 0f) 1 else -1
+                            accumDx = 0f
+                            accumDy = 0f
+                            stepPhoto(dir)
                         }
                     }
-                )
+                }
             }
     ) {
         Box(
@@ -976,7 +990,8 @@ private fun GalpediaPhotoViewerStage(
                 }
         ) {
             when {
-                item.kind == ViewerMediaKind.SVG -> {
+                item.kind == ViewerMediaKind.SVG || item.kind == ViewerMediaKind.LOTTIE -> {
+                    val isLottie = item.kind == ViewerMediaKind.LOTTIE
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -987,13 +1002,18 @@ private fun GalpediaPhotoViewerStage(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
-                                imageVector = Icons.Default.Code,
+                                imageVector = if (isLottie) Icons.Default.Animation else Icons.Default.Code,
                                 contentDescription = null,
                                 tint = DimText,
                                 modifier = Modifier.size(48.dp)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text("SVG", color = DimText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (isLottie) "LOTTIE JSON" else "SVG",
+                                color = DimText,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -1106,8 +1126,13 @@ private fun GalpediaPhotoViewerStage(
                         label = "Share",
                         icon = { Icon(Icons.Default.Share, contentDescription = null, tint = CreamText, modifier = Modifier.size(20.dp)) },
                         onClick = {
+                            val mimeType = when (item.kind) {
+                                ViewerMediaKind.SVG -> "image/svg+xml"
+                                ViewerMediaKind.LOTTIE -> "application/json"
+                                else -> "image/*"
+                            }
                             val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "image/*"
+                                type = mimeType
                                 putExtra(Intent.EXTRA_STREAM, item.uri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
@@ -1117,14 +1142,32 @@ private fun GalpediaPhotoViewerStage(
                     )
                     PhotoBottomAction(
                         label = "Edit",
-                        icon = { Icon(Icons.Default.Crop, contentDescription = null, tint = CreamText, modifier = Modifier.size(20.dp)) },
-                        onClick = onEdit,
+                        icon = {
+                            Icon(
+                                Icons.Default.Crop,
+                                contentDescription = null,
+                                tint = if (supportsRasterEdit) CreamText else DimText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        onClick = {
+                            if (supportsRasterEdit) onEdit() else onToast("Crop is only available for photos")
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     PhotoBottomAction(
                         label = "Enhance",
-                        icon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = CreamText, modifier = Modifier.size(20.dp)) },
-                        onClick = onEnhance,
+                        icon = {
+                            Icon(
+                                Icons.Default.AutoFixHigh,
+                                contentDescription = null,
+                                tint = if (supportsRasterEdit) CreamText else DimText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        onClick = {
+                            if (supportsRasterEdit) onEnhance() else onToast("Enhance is only available for photos")
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     PhotoBottomAction(
@@ -1583,7 +1626,7 @@ private fun GalpediaAiEnhanceOverlay(
 }
 
 /* ==========================================================
-   VIDEO PLAYER STAGE (Device Brightness, Volume Boost, VLC Fallback)
+   VIDEO PLAYER STAGE (Fit/Fill/Stretch, Brightness, Boost, VLC)
    ========================================================== */
 @Composable
 private fun GalpediaVideoPlayerStage(
@@ -1612,6 +1655,9 @@ private fun GalpediaVideoPlayerStage(
     var positionSec by remember(item.id) { mutableStateOf(0.0) }
     var durationSec by remember(item.id) { mutableStateOf(0.0) }
     var videoDims by remember(item.id) { mutableStateOf<String?>(null) }
+    var videoWidthPx by remember(item.id) { mutableIntStateOf(0) }
+    var videoHeightPx by remember(item.id) { mutableIntStateOf(0) }
+    var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
     var controlsVisible by remember(item.id) { mutableStateOf(true) }
     var screenLocked by remember(item.id) { mutableStateOf(false) }
@@ -1740,6 +1786,8 @@ private fun GalpediaVideoPlayerStage(
                 durationSec = dur
                 repo.setDurationMs(item.id, p.duration.toLong())
                 if (p.videoWidth > 0 && p.videoHeight > 0) {
+                    videoWidthPx = p.videoWidth
+                    videoHeightPx = p.videoHeight
                     videoDims = "${p.videoWidth} \u00D7 ${p.videoHeight} px"
                 }
                 val savedSec = repo.getVideoPositionSec(item.id)
@@ -1757,7 +1805,11 @@ private fun GalpediaVideoPlayerStage(
                 isPlaying = true
             }
             setOnVideoSizeChangedListener { _, w, h ->
-                if (w > 0 && h > 0) videoDims = "$w \u00D7 $h px"
+                if (w > 0 && h > 0) {
+                    videoWidthPx = w
+                    videoHeightPx = h
+                    videoDims = "$w \u00D7 $h px"
+                }
             }
             setOnCompletionListener {
                 repo.clearVideoPosition(item.id)
@@ -1831,10 +1883,29 @@ private fun GalpediaVideoPlayerStage(
         else -> "Fit"
     }
 
+    val surfaceScalePair = remember(fitMode, videoWidthPx, videoHeightPx, stageSize) {
+        if (videoWidthPx <= 0 || videoHeightPx <= 0 || stageSize.width <= 0 || stageSize.height <= 0) {
+            1f to 1f
+        } else {
+            val vidRatio = videoWidthPx.toFloat() / videoHeightPx.toFloat()
+            val boxRatio = stageSize.width.toFloat() / stageSize.height.toFloat()
+            when (fitMode) {
+                1 -> { // Fill (crop overflow to fill box)
+                    if (vidRatio > boxRatio) (vidRatio / boxRatio) to 1f else 1f to (boxRatio / vidRatio)
+                }
+                2 -> { // Stretch (distort to fill box)
+                    if (vidRatio > boxRatio) 1f to (vidRatio / boxRatio) else (boxRatio / vidRatio) to 1f
+                }
+                else -> 1f to 1f // Fit
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(PureBlack)
+            .onSizeChanged { stageSize = it }
             .graphicsLayer {
                 rotationZ = if (rotated) 90f else 0f
             }
@@ -1917,7 +1988,12 @@ private fun GalpediaVideoPlayerStage(
                         try { player?.setDisplay(sv.holder) } catch (_: Exception) {}
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = surfaceScalePair.first
+                        scaleY = surfaceScalePair.second
+                    }
             )
         }
 
