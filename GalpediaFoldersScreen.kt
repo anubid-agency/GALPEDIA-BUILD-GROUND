@@ -1,13 +1,12 @@
-
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.galpedia.app.folders
 
 import android.Manifest
-import android.os.Build
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
@@ -250,6 +249,10 @@ fun GalpediaFoldersScreen(
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var initialHandled by remember { mutableStateOf(false) }
 
+    var folderCards by remember { mutableStateOf<List<FolderCardInfo>>(emptyList()) }
+    var folderItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var folderSections by remember { mutableStateOf<List<MonthSection>>(emptyList()) }
+
     fun showToast(msg: String) {
         toastMessage = msg
     }
@@ -261,11 +264,11 @@ fun GalpediaFoldersScreen(
         }
     }
 
-    suspend fun performScanAndRefresh() {
+    suspend fun performScanAndRefresh(forceRescan: Boolean = false) {
         hasMediaAccess = repo.hasMediaAndStoragePermission()
         hasNotifAccess = repo.hasNotificationPermission()
         if (hasMediaAccess) {
-            repo.scanDeviceMedia()
+            repo.scanDeviceMedia(force = forceRescan)
         }
         revision++
     }
@@ -273,7 +276,7 @@ fun GalpediaFoldersScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        scope.launch { performScanAndRefresh() }
+        scope.launch { performScanAndRefresh(forceRescan = true) }
     }
 
     fun requestMediaPermissions() {
@@ -289,15 +292,33 @@ fun GalpediaFoldersScreen(
         permissionLauncher.launch(perms)
     }
 
-    // Recheck permissions and rescan media whenever returning to screen (ON_RESUME)
+    // Recheck permissions and scan only if not already cached in memory
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch { performScanAndRefresh() }
+                scope.launch { performScanAndRefresh(forceRescan = false) }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Compute folder cards off the main thread
+    LaunchedEffect(revision, sortMode) {
+        folderCards = repo.computeFolderCards(sortMode)
+    }
+
+    // Compute inside-folder items and month sections off the main thread
+    LaunchedEffect(revision, screen, currentFolder) {
+        val activeName = currentFolder
+        if (screen == FolderScreenMode.FOLDER && activeName != null) {
+            val (items, sections) = repo.computeFolderContents(activeName)
+            folderItems = items
+            folderSections = sections
+        } else {
+            folderItems = emptyList()
+            folderSections = emptyList()
+        }
     }
 
     fun exitSelection() {
@@ -309,6 +330,7 @@ fun GalpediaFoldersScreen(
         currentFolder = name
         exitSelection()
         screen = FolderScreenMode.FOLDER
+        revision++
     }
 
     fun backToList() {
@@ -772,10 +794,6 @@ fun GalpediaFoldersScreen(
         }
     }
 
-    val folderCards = remember(revision, sortMode) {
-        repo.buildFolderCards(sortMode)
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -843,17 +861,11 @@ fun GalpediaFoldersScreen(
 
                 FolderScreenMode.FOLDER -> {
                     val activeName = currentFolder ?: ""
-                    val folderItems = remember(revision, activeName) {
-                        repo.itemsInFolder(activeName)
-                    }
-                    val sections = remember(folderItems) {
-                        groupItemsByMonth(folderItems)
-                    }
 
                     InsideFolderView(
                         folderName = activeName,
                         items = folderItems,
-                        sections = sections,
+                        sections = folderSections,
                         selecting = selecting,
                         selectedIds = selectedIds,
                         realNameProvider = { repo.realName(it) },
