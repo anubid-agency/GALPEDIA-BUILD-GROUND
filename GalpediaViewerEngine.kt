@@ -19,6 +19,8 @@ import android.util.Base64
 import android.util.LruCache
 import android.util.Size
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,7 +44,8 @@ val BASE_FOLDERS = listOf("Camera", "Screenshot", "Download", "WhatsApp Images")
 enum class ViewerMediaKind {
     PHOTO,
     VIDEO,
-    SVG
+    SVG,
+    LOTTIE
 }
 
 data class ViewerMediaItem(
@@ -109,12 +112,37 @@ private object ViewerStorageKeys {
     const val AI_ENDPOINT = "galpedia_ai_endpoint"
     const val AI_API_KEY = "galpedia_ai_api_key"
     const val AI_MODEL = "galpedia_ai_model"
+    const val VIEWER_SCAN_CACHE_FILE = "galpedia_viewer_scan_cache.json"
 }
+
+private val SKIPPED_VIEWER_DIRS = setOf(
+    "android",
+    "proc",
+    "sys",
+    "dev",
+    "acct",
+    "config",
+    "cache",
+    "lost+found"
+)
+
+private val IGNORED_VIEWER_SEGMENTS = setOf(
+    "storage",
+    "emulated",
+    "0",
+    "sdcard",
+    "android",
+    "media",
+    "data"
+)
 
 class GalpediaViewerRepository(private val context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(ViewerStorageKeys.PREFS, Context.MODE_PRIVATE)
+    private val scanCacheFile: File = File(context.filesDir, ViewerStorageKeys.VIEWER_SCAN_CACHE_FILE)
+    private val scanMutex = Mutex()
 
+    @Volatile
     private var scannedItems: List<ViewerMediaItem> = emptyList()
     private val durations = mutableMapOf<Long, Long>()
 
@@ -132,31 +160,122 @@ class GalpediaViewerRepository(private val context: Context) {
             ?: "gemini-2.5-flash"
     )
 
-    suspend fun scanMedia(): List<ViewerMediaItem> = withContext(Dispatchers.IO) {
-        val byPath = LinkedHashMap<String, ViewerMediaItem>()
-        val resolver = context.contentResolver
-
-        queryCollection(
-            resolver = resolver,
-            collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            kind = ViewerMediaKind.PHOTO,
-            outMap = byPath
-        )
-        queryCollection(
-            resolver = resolver,
-            collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-            kind = ViewerMediaKind.VIDEO,
-            outMap = byPath
-        )
-
-        val root = Environment.getExternalStorageDirectory()
-        if (root != null && root.exists() && root.canRead()) {
-            walkStorage(root, byPath)
+    private fun readDiskScanCache(): List<ViewerMediaItem> {
+        if (!scanCacheFile.exists() || !scanCacheFile.isFile) return emptyList()
+        return try {
+            val arr = JSONArray(scanCacheFile.readText(Charsets.UTF_8))
+            val out = ArrayList<ViewerMediaItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optLong("id", 0L)
+                if (id == 0L) continue
+                val kind = runCatching {
+                    ViewerMediaKind.valueOf(obj.optString("kind", ViewerMediaKind.PHOTO.name))
+                }.getOrDefault(ViewerMediaKind.PHOTO)
+                val uriStr = obj.optString("uri", "")
+                val uri = if (uriStr.isNotEmpty()) Uri.parse(uriStr) else Uri.EMPTY
+                val filePath = obj.optString("filePath", "")
+                val name = obj.optString("name", id.toString())
+                val dateMillis = obj.optLong("dateMillis", 0L)
+                val folder = obj.optString("folder", "Camera")
+                val sizeBytes = max(0L, obj.optLong("sizeBytes", 0L))
+                val durationMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) {
+                    obj.optLong("durationMs")
+                } else {
+                    null
+                }
+                if (durationMs != null && durationMs > 0L) {
+                    durations[id] = durationMs
+                }
+                out.add(
+                    ViewerMediaItem(
+                        id = id,
+                        kind = kind,
+                        uri = uri,
+                        filePath = filePath,
+                        name = name,
+                        dateMillis = dateMillis,
+                        folder = folder,
+                        sizeBytes = sizeBytes,
+                        durationMs = durationMs
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
         }
+    }
 
-        val list = byPath.values.toList()
-        scannedItems = list
-        list
+    private fun writeDiskScanCache(items: List<ViewerMediaItem>) {
+        try {
+            val arr = JSONArray()
+            for (item in items) {
+                val obj = JSONObject()
+                    .put("id", item.id)
+                    .put("kind", item.kind.name)
+                    .put("uri", item.uri.toString())
+                    .put("filePath", item.filePath)
+                    .put("name", item.name)
+                    .put("dateMillis", item.dateMillis)
+                    .put("folder", item.folder)
+                    .put("sizeBytes", item.sizeBytes)
+                if (item.durationMs != null) {
+                    obj.put("durationMs", item.durationMs)
+                } else {
+                    obj.put("durationMs", JSONObject.NULL)
+                }
+                arr.put(obj)
+            }
+            val tmpFile = File(context.filesDir, "${ViewerStorageKeys.VIEWER_SCAN_CACHE_FILE}.tmp")
+            tmpFile.writeText(arr.toString(), Charsets.UTF_8)
+            if (scanCacheFile.exists()) {
+                scanCacheFile.delete()
+            }
+            tmpFile.renameTo(scanCacheFile)
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun scanMedia(force: Boolean = false): List<ViewerMediaItem> = withContext(Dispatchers.IO) {
+        scanMutex.withLock {
+            if (!force) {
+                if (scannedItems.isNotEmpty()) {
+                    return@withLock scannedItems
+                }
+                val cached = readDiskScanCache()
+                if (cached.isNotEmpty()) {
+                    scannedItems = cached
+                    return@withLock cached
+                }
+            }
+
+            val byPath = LinkedHashMap<String, ViewerMediaItem>()
+            val resolver = context.contentResolver
+
+            queryCollection(
+                resolver = resolver,
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                kind = ViewerMediaKind.PHOTO,
+                outMap = byPath
+            )
+            queryCollection(
+                resolver = resolver,
+                collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                kind = ViewerMediaKind.VIDEO,
+                outMap = byPath
+            )
+
+            val root = Environment.getExternalStorageDirectory()
+            if (root != null && root.exists() && root.canRead()) {
+                walkStorage(root, byPath)
+            }
+
+            val list = byPath.values.toList()
+            scannedItems = list
+            writeDiskScanCache(list)
+            list
+        }
     }
 
     private fun queryCollection(
@@ -175,10 +294,9 @@ class GalpediaViewerRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                 add(MediaStore.MediaColumns.RELATIVE_PATH)
-            } else {
-                @Suppress("DEPRECATION")
-                add(MediaStore.MediaColumns.DATA)
             }
+            @Suppress("DEPRECATION")
+            add(MediaStore.MediaColumns.DATA)
             if (hasDur) add(MediaStore.Video.VideoColumns.DURATION)
         }.toTypedArray()
 
@@ -196,24 +314,17 @@ class GalpediaViewerRepository(private val context: Context) {
                     cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                 } else -1
                 @Suppress("DEPRECATION")
-                val dataIdx = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                    cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
-                } else -1
+                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val durIdx = if (hasDur) cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
 
                 while (cursor.moveToNext()) {
                     val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
                     if (id == 0L) continue
                     val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) ?: "" else ""
-                    val file = if (rawPath.isNotEmpty()) File(rawPath) else null
-                    if (file != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !file.exists()) {
-                        continue
-                    }
 
                     val name = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
                         ?.takeIf { it.isNotBlank() }
-                        ?: file?.name
-                        ?: id.toString()
+                        ?: rawPath.substringAfterLast('/', "").ifBlank { id.toString() }
 
                     val resolvedKind = if (name.lowercase(Locale.US).endsWith(".svg")) {
                         ViewerMediaKind.SVG
@@ -226,16 +337,10 @@ class GalpediaViewerRepository(private val context: Context) {
                     val dateMillis = when {
                         taken > 0L -> taken
                         addedSec > 0L -> addedSec * 1000L
-                        file?.exists() == true -> file.lastModified()
                         else -> System.currentTimeMillis()
                     }
 
-                    val sizeBytes = when {
-                        sizeIdx >= 0 && cursor.getLong(sizeIdx) > 0L -> cursor.getLong(sizeIdx)
-                        file?.exists() == true -> file.length()
-                        else -> 0L
-                    }
-
+                    val sizeBytes = max(0L, if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L)
                     val bucket = if (bucketIdx >= 0) cursor.getString(bucketIdx) else null
                     val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
                     val folder = inferFolderName(bucket, relPath, rawPath)
@@ -243,7 +348,7 @@ class GalpediaViewerRepository(private val context: Context) {
                     val durMs = if (durIdx >= 0) cursor.getLong(durIdx) else null
                     if (durMs != null && durMs > 0L) durations[id] = durMs
 
-                    val dedupKey = normalizePath(rawPath.ifEmpty { "$kind:$id" })
+                    val dedupKey = normalizePathFast(rawPath.ifEmpty { "$kind:$id" })
                     if (!outMap.containsKey(dedupKey)) {
                         outMap[dedupKey] = ViewerMediaItem(
                             id = id,
@@ -266,11 +371,13 @@ class GalpediaViewerRepository(private val context: Context) {
     private fun walkStorage(dir: File, outMap: LinkedHashMap<String, ViewerMediaItem>) {
         val children = dir.listFiles() ?: return
         for (child in children) {
-            if (child.name.startsWith(".")) continue
+            val childName = child.name
+            if (childName.startsWith(".")) continue
             if (child.isDirectory) {
+                if (SKIPPED_VIEWER_DIRS.contains(childName.lowercase(Locale.US))) continue
                 walkStorage(child, outMap)
-            } else if (child.isFile && child.exists()) {
-                val lower = child.name.lowercase(Locale.US)
+            } else if (child.isFile) {
+                val lower = childName.lowercase(Locale.US)
                 val kind = when {
                     lower.endsWith(".svg") -> ViewerMediaKind.SVG
                     lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
@@ -279,11 +386,12 @@ class GalpediaViewerRepository(private val context: Context) {
                     lower.endsWith(".mp4") || lower.endsWith(".mkv") ||
                         lower.endsWith(".webm") || lower.endsWith(".3gp") ||
                         lower.endsWith(".mov") -> ViewerMediaKind.VIDEO
+                    lower.endsWith(".json") && isLottieJsonFile(child) -> ViewerMediaKind.LOTTIE
                     else -> null
                 } ?: continue
 
                 val path = child.absolutePath
-                val norm = normalizePath(path)
+                val norm = normalizePathFast(path)
                 if (outMap.containsKey(norm)) continue
 
                 val id = stableLongId(norm)
@@ -293,23 +401,28 @@ class GalpediaViewerRepository(private val context: Context) {
                     kind = kind,
                     uri = Uri.fromFile(child),
                     filePath = path,
-                    name = child.name,
+                    name = childName,
                     dateMillis = child.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis(),
                     folder = folder,
-                    sizeBytes = child.length()
+                    sizeBytes = max(0L, child.length())
                 )
             }
         }
     }
 
-    private fun normalizePath(raw: String): String {
+    private fun isLottieJsonFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() <= 0L || file.length() > 15L * 1024L * 1024L) {
+            return false
+        }
         return try {
-            val f = File(raw)
-            if (f.exists()) f.canonicalPath.lowercase(Locale.US) else raw.trim().lowercase(Locale.US)
+            val obj = JSONObject(file.readText(Charsets.UTF_8))
+            obj.has("layers") && (obj.has("v") || obj.has("fr") || obj.has("ip") || obj.has("op"))
         } catch (_: Exception) {
-            raw.trim().lowercase(Locale.US)
+            false
         }
     }
+
+    private fun normalizePathFast(raw: String): String = raw.trim().lowercase(Locale.US)
 
     private fun stableLongId(path: String): Long {
         var h = -3750763034362895579L
@@ -325,10 +438,9 @@ class GalpediaViewerRepository(private val context: Context) {
         val src = relPath?.takeIf { it.isNotBlank() } ?: fullPath
         val parts = src.split('/', '\\').filter { it.isNotBlank() }
         if (parts.isEmpty()) return "Camera"
-        val ignore = setOf("storage", "emulated", "0", "sdcard", "android", "media", "data")
         for (i in parts.size - 2 downTo 0) {
             val seg = parts[i]
-            if (!ignore.contains(seg.lowercase(Locale.US))) return seg
+            if (!IGNORED_VIEWER_SEGMENTS.contains(seg.lowercase(Locale.US))) return seg
         }
         return "Camera"
     }
@@ -524,11 +636,7 @@ class GalpediaViewerRepository(private val context: Context) {
             .filter { item ->
                 if (realFolder(item) != folderName) return@filter false
                 if (binned.contains(item.id)) return@filter false
-                if (item.uri.scheme == "file" || (item.filePath.isNotEmpty() && File(item.filePath).exists())) {
-                    File(item.filePath.ifEmpty { item.uri.path.orEmpty() }).exists()
-                } else {
-                    true
-                }
+                true
             }
             .sortedByDescending { it.dateMillis }
     }
@@ -554,7 +662,9 @@ class GalpediaViewerRepository(private val context: Context) {
 
     suspend fun decodeFullBitmap(item: ViewerMediaItem, maxSidePx: Int = 2048): Bitmap? =
         withContext(Dispatchers.IO) {
-            if (item.kind == ViewerMediaKind.SVG) return@withContext null
+            if (item.kind == ViewerMediaKind.SVG || item.kind == ViewerMediaKind.LOTTIE) {
+                return@withContext null
+            }
             try {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 openStream(item)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -699,7 +809,11 @@ class GalpediaViewerRepository(private val context: Context) {
     }
 
     private fun openStream(item: ViewerMediaItem): InputStream? = when {
-        item.filePath.isNotEmpty() && File(item.filePath).exists() -> File(item.filePath).inputStream()
+        item.filePath.isNotEmpty() -> try {
+            File(item.filePath).inputStream()
+        } catch (_: Exception) {
+            context.contentResolver.openInputStream(item.uri)
+        }
         else -> context.contentResolver.openInputStream(item.uri)
     }
 }
@@ -719,7 +833,9 @@ object ViewerThumbnailCache {
 
     suspend fun load(context: Context, item: ViewerMediaItem, targetPx: Int): Bitmap? =
         withContext(Dispatchers.IO) {
-            if (item.kind == ViewerMediaKind.SVG) return@withContext null
+            if (item.kind == ViewerMediaKind.SVG || item.kind == ViewerMediaKind.LOTTIE) {
+                return@withContext null
+            }
             val safe = max(64, targetPx)
             val key = keyFor(item, safe)
             cache.get(key)?.let { return@withContext it }
@@ -727,7 +843,7 @@ object ViewerThumbnailCache {
             val decoded = when (item.kind) {
                 ViewerMediaKind.PHOTO -> decodePhotoSample(context, item, safe)
                 ViewerMediaKind.VIDEO -> decodeVideoFrame(context, item, safe)
-                ViewerMediaKind.SVG -> null
+                ViewerMediaKind.SVG, ViewerMediaKind.LOTTIE -> null
             }
             if (decoded != null) cache.put(key, decoded)
             decoded
@@ -769,7 +885,7 @@ object ViewerThumbnailCache {
             }
             val retriever = MediaMetadataRetriever()
             try {
-                if (item.filePath.isNotEmpty() && File(item.filePath).exists()) {
+                if (item.filePath.isNotEmpty()) {
                     retriever.setDataSource(item.filePath)
                 } else {
                     retriever.setDataSource(context, item.uri)
@@ -790,11 +906,19 @@ object ViewerThumbnailCache {
         val h = src.height
         if (w <= maxSide && h <= maxSide) return src
         val r = min(maxSide.toFloat() / w, maxSide.toFloat() / h)
-        return Bitmap.createScaledBitmap(src, max(1, (w * r).toInt()), max(1, (h * r).toInt()), true)
+        val scaled = Bitmap.createScaledBitmap(src, max(1, (w * r).toInt()), max(1, (h * r).toInt()), true)
+        if (scaled !== src && !src.isRecycled) {
+            src.recycle()
+        }
+        return scaled
     }
 
     private fun openInput(context: Context, item: ViewerMediaItem): InputStream? = when {
-        item.filePath.isNotEmpty() && File(item.filePath).exists() -> File(item.filePath).inputStream()
+        item.filePath.isNotEmpty() -> try {
+            File(item.filePath).inputStream()
+        } catch (_: Exception) {
+            context.contentResolver.openInputStream(item.uri)
+        }
         else -> context.contentResolver.openInputStream(item.uri)
     }
 }
@@ -867,7 +991,7 @@ object VlcEngineBridge {
 }
 
 /* ==========================================================
-   FORMATTING HELPERS
+   FORMATTING & EPISODE HELPERS
    ========================================================== */
 fun formatViewerSize(bytes: Long): String {
     val kb = bytes.toDouble() / 1024.0
@@ -889,27 +1013,77 @@ fun formatViewerDateTime(millis: Long): String {
     return sdf.format(Date(millis))
 }
 
+private data class ParsedEpisodeRef(
+    val showKey: String,
+    val season: Int,
+    val episode: Int,
+    val remainderTitle: String?
+)
+
+private fun parseEpisodeRef(fileName: String): ParsedEpisodeRef? {
+    val dot = fileName.lastIndexOf('.')
+    val base = (if (dot > 0) fileName.substring(0, dot) else fileName)
+        .replace('_', ' ')
+        .replace('.', ' ')
+        .trim()
+
+    // Matches S01E02, S1E2, S01 E02
+    val sxeRegex = Regex("^(.*?)\\s*S(\\d{1,2})\\s*E(\\d{1,3})\\s*[-–]?\\s*(.*)$", RegexOption.IGNORE_CASE)
+    sxeRegex.matchEntire(base)?.let { m ->
+        val show = m.groupValues[1].trim()
+        val s = m.groupValues[2].toIntOrNull()
+        val e = m.groupValues[3].toIntOrNull()
+        if (show.isNotEmpty() && s != null && e != null) {
+            return ParsedEpisodeRef(show.lowercase(Locale.US), s, e, m.groupValues[4].trim().ifEmpty { null })
+        }
+    }
+
+    // Matches 1x02 or 01x02
+    val xRegex = Regex("^(.*?)\\s*(\\d{1,2})x(\\d{1,3})\\s*[-–]?\\s*(.*)$", RegexOption.IGNORE_CASE)
+    xRegex.matchEntire(base)?.let { m ->
+        val show = m.groupValues[1].trim()
+        val s = m.groupValues[2].toIntOrNull()
+        val e = m.groupValues[3].toIntOrNull()
+        if (show.isNotEmpty() && s != null && e != null) {
+            return ParsedEpisodeRef(show.lowercase(Locale.US), s, e, m.groupValues[4].trim().ifEmpty { null })
+        }
+    }
+
+    // Matches EP03, EP 3, Episode 03, E03
+    val epRegex = Regex("^(.*?)\\s*(?:EP|Episode|E)\\s*(\\d{1,3})\\s*[-–]?\\s*(.*)$", RegexOption.IGNORE_CASE)
+    epRegex.matchEntire(base)?.let { m ->
+        val show = m.groupValues[1].trim()
+        val e = m.groupValues[2].toIntOrNull()
+        if (show.isNotEmpty() && e != null) {
+            return ParsedEpisodeRef(show.lowercase(Locale.US), 1, e, m.groupValues[3].trim().ifEmpty { null })
+        }
+    }
+
+    return null
+}
+
 fun parseShowEpisodeTitle(fileName: String): String {
     val dot = fileName.lastIndexOf('.')
     val base = if (dot > 0) fileName.substring(0, dot) else fileName
-    val regex = Regex("^(.*?)\\s*S(\\d{1,2})E(\\d{1,3})\\s*[-–]?\\s*(.*)$", RegexOption.IGNORE_CASE)
-    val match = regex.matchEntire(base) ?: return base
-    val show = match.groupValues[1].trim()
-    val s = match.groupValues[2].padStart(2, '0')
-    val e = match.groupValues[3].padStart(2, '0')
-    val epTitle = match.groupValues[4].trim()
-    return if (epTitle.isNotEmpty()) "$show S$s E$e \u00B7 $epTitle" else "$show S$s E$e"
+    val parsed = parseEpisodeRef(fileName) ?: return base
+    val cleanShow = base.substringBeforeLast(parsed.remainderTitle ?: "", base)
+        .replace(Regex("(?:S\\d{1,2}\\s*E\\d{1,3}|\\d{1,2}x\\d{1,3}|(?:EP|Episode|E)\\s*\\d{1,3}).*$", RegexOption.IGNORE_CASE), "")
+        .trim(' ', '-', '–', '.')
+        .ifEmpty { parsed.showKey }
+    val epCode = "S${parsed.season.toString().padStart(2, '0')} E${parsed.episode.toString().padStart(2, '0')}"
+    return if (!parsed.remainderTitle.isNullOrBlank()) {
+        "$cleanShow $epCode \u00B7 ${parsed.remainderTitle}"
+    } else {
+        "$cleanShow $epCode"
+    }
 }
 
-fun findNextEpisodeItem(current: ViewerMediaItem, allMedia: List<ViewerMediaItem>, binned: Set<Long>): ViewerMediaItem? {
-    val regex = Regex("^(.*?)\\s*S(\\d{1,2})E(\\d{1,3})", RegexOption.IGNORE_CASE)
-    val dot = current.name.lastIndexOf('.')
-    val curBase = if (dot > 0) current.name.substring(0, dot) else current.name
-    val curMatch = regex.find(curBase) ?: return null
-
-    val show = curMatch.groupValues[1].trim().lowercase(Locale.US)
-    val season = curMatch.groupValues[2].toIntOrNull() ?: return null
-    val episode = curMatch.groupValues[3].toIntOrNull() ?: return null
+fun findNextEpisodeItem(
+    current: ViewerMediaItem,
+    allMedia: List<ViewerMediaItem>,
+    binned: Set<Long>
+): ViewerMediaItem? {
+    val curRef = parseEpisodeRef(current.name) ?: return null
 
     data class Candidate(val item: ViewerMediaItem, val s: Int, val e: Int)
 
@@ -917,16 +1091,12 @@ fun findNextEpisodeItem(current: ViewerMediaItem, allMedia: List<ViewerMediaItem
         if (cand.kind != ViewerMediaKind.VIDEO || binned.contains(cand.id) || cand.id == current.id) {
             return@mapNotNull null
         }
-        val cDot = cand.name.lastIndexOf('.')
-        val cBase = if (cDot > 0) cand.name.substring(0, cDot) else cand.name
-        val m = regex.find(cBase) ?: return@mapNotNull null
-        if (m.groupValues[1].trim().lowercase(Locale.US) != show) return@mapNotNull null
-        val cs = m.groupValues[2].toIntOrNull() ?: return@mapNotNull null
-        val ce = m.groupValues[3].toIntOrNull() ?: return@mapNotNull null
-        Candidate(cand, cs, ce)
+        val ref = parseEpisodeRef(cand.name) ?: return@mapNotNull null
+        if (ref.showKey != curRef.showKey) return@mapNotNull null
+        Candidate(cand, ref.season, ref.episode)
     }.sortedWith(compareBy<Candidate> { it.s }.thenBy { it.e })
 
-    return candidates.firstOrNull { it.s > season || (it.s == season && it.e > episode) }?.item
+    return candidates.firstOrNull { it.s > curRef.season || (it.s == curRef.season && it.e > curRef.episode) }?.item
 }
 
 fun setSystemStreamVolumePct(context: Context, pct: Int): Int {
