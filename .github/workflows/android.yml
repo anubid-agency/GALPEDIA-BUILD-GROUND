@@ -34,13 +34,15 @@ jobs:
       - name: Save debug APK into repository
         if: github.event_name == 'push'
         run: |
-          mkdir -p apk
-          cp app/build/outputs/apk/debug/app-debug.apk apk/app-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug.apk
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "${GITHUB_REF_NAME}"
+          git reset --hard "origin/${GITHUB_REF_NAME}"
+          mkdir -p apk
+          cp /tmp/app-debug.apk apk/app-debug.apk
           git add apk/app-debug.apk
           if ! git diff --cached --quiet; then
             git commit -m "Update apk/app-debug.apk [skip ci]"
-            git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
