@@ -40,7 +40,8 @@ val BASE_FOLDERS = listOf("Camera", "Screenshot", "Download", "WhatsApp Images")
 enum class MediaKind {
     PHOTO,
     VIDEO,
-    SVG
+    SVG,
+    LOTTIE
 }
 
 enum class FolderSortMode(val label: String) {
@@ -114,6 +115,7 @@ private object StorageKeys {
     const val NAMES = "galpedia_names"
     const val COPIES = "galpedia_copies"
     const val HIDDEN_FOLDERS = "galpedia_hidden_folders"
+    const val SCAN_CACHE_FILE = "galpedia_scan_cache.json"
 }
 
 private val SKIPPED_STORAGE_DIRS = setOf(
@@ -140,6 +142,7 @@ private val IGNORED_PATH_SEGMENTS = setOf(
 class GalpediaFoldersRepository(private val context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(StorageKeys.PREFS, Context.MODE_PRIVATE)
+    private val scanCacheFile: File = File(context.filesDir, StorageKeys.SCAN_CACHE_FILE)
 
     private val scanMutex = Mutex()
     private val stateLock = Any()
@@ -158,7 +161,7 @@ class GalpediaFoldersRepository(private val context: Context) {
     private var cachedCopies: MutableList<CopiedItemRecord>? = null
     private var cachedRules: MutableMap<String, FolderRules>? = null
 
-    fun hasCachedScan(): Boolean = scannedItems.isNotEmpty()
+    fun hasCachedScan(): Boolean = scannedItems.isNotEmpty() || scanCacheFile.exists()
 
     fun hasMediaAndStoragePermission(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -187,11 +190,91 @@ class GalpediaFoldersRepository(private val context: Context) {
         )
     }
 
+    private fun readDiskScanCache(): List<MediaItem> {
+        if (!scanCacheFile.exists() || !scanCacheFile.isFile) return emptyList()
+        return try {
+            val arr = JSONArray(scanCacheFile.readText(Charsets.UTF_8))
+            val out = ArrayList<MediaItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optLong("id", 0L)
+                if (id == 0L) continue
+                val kindName = obj.optString("kind", MediaKind.PHOTO.name)
+                val kind = runCatching { MediaKind.valueOf(kindName) }.getOrDefault(MediaKind.PHOTO)
+                val uriStr = obj.optString("uri", "")
+                val uri = if (uriStr.isNotEmpty()) Uri.parse(uriStr) else Uri.EMPTY
+                val filePath = obj.optString("filePath", "")
+                val name = obj.optString("name", id.toString())
+                val dateMillis = obj.optLong("dateMillis", 0L)
+                val folder = obj.optString("folder", "Camera")
+                val sizeBytes = max(0L, obj.optLong("sizeBytes", 0L))
+                val durationMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) {
+                    obj.optLong("durationMs")
+                } else {
+                    null
+                }
+                out.add(
+                    MediaItem(
+                        id = id,
+                        kind = kind,
+                        uri = uri,
+                        filePath = filePath,
+                        name = name,
+                        dateMillis = dateMillis,
+                        folder = folder,
+                        sizeBytes = sizeBytes,
+                        durationMs = durationMs
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeDiskScanCache(items: List<MediaItem>) {
+        try {
+            val arr = JSONArray()
+            for (item in items) {
+                val obj = JSONObject()
+                    .put("id", item.id)
+                    .put("kind", item.kind.name)
+                    .put("uri", item.uri.toString())
+                    .put("filePath", item.filePath)
+                    .put("name", item.name)
+                    .put("dateMillis", item.dateMillis)
+                    .put("folder", item.folder)
+                    .put("sizeBytes", item.sizeBytes)
+                if (item.durationMs != null) {
+                    obj.put("durationMs", item.durationMs)
+                } else {
+                    obj.put("durationMs", JSONObject.NULL)
+                }
+                arr.put(obj)
+            }
+            val tmpFile = File(context.filesDir, "${StorageKeys.SCAN_CACHE_FILE}.tmp")
+            tmpFile.writeText(arr.toString(), Charsets.UTF_8)
+            if (scanCacheFile.exists()) {
+                scanCacheFile.delete()
+            }
+            tmpFile.renameTo(scanCacheFile)
+        } catch (_: Exception) {
+        }
+    }
+
     suspend fun scanDeviceMedia(force: Boolean = false): List<MediaItem> =
         withContext(Dispatchers.IO) {
             scanMutex.withLock {
-                if (!force && scannedItems.isNotEmpty()) {
-                    return@withLock scannedItems
+                if (!force) {
+                    if (scannedItems.isNotEmpty()) {
+                        return@withLock scannedItems
+                    }
+                    val diskItems = readDiskScanCache()
+                    if (diskItems.isNotEmpty()) {
+                        scannedItems = diskItems
+                        return@withLock diskItems
+                    }
                 }
 
                 val byNormalizedPath = LinkedHashMap<String, MediaItem>()
@@ -217,6 +300,7 @@ class GalpediaFoldersRepository(private val context: Context) {
 
                 val items = byNormalizedPath.values.toList()
                 scannedItems = items
+                writeDiskScanCache(items)
                 items
             }
         }
@@ -332,6 +416,7 @@ class GalpediaFoldersRepository(private val context: Context) {
                     lower.endsWith(".mp4") || lower.endsWith(".mkv") ||
                         lower.endsWith(".webm") || lower.endsWith(".3gp") ||
                         lower.endsWith(".mov") -> MediaKind.VIDEO
+                    lower.endsWith(".json") && isLottieJsonFile(child) -> MediaKind.LOTTIE
                     else -> null
                 } ?: continue
 
@@ -353,6 +438,19 @@ class GalpediaFoldersRepository(private val context: Context) {
                     sizeBytes = max(0L, child.length())
                 )
             }
+        }
+    }
+
+    private fun isLottieJsonFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() <= 0L || file.length() > 15L * 1024L * 1024L) {
+            return false
+        }
+        return try {
+            val text = file.readText(Charsets.UTF_8)
+            val obj = JSONObject(text)
+            obj.has("layers") && (obj.has("v") || obj.has("fr") || obj.has("ip") || obj.has("op"))
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -896,6 +994,7 @@ class GalpediaFoldersRepository(private val context: Context) {
     }
 
     fun mergeFolder(sourceFolder: String, targetFolder: String) = synchronized(stateLock) {
+        if (sourceFolder.equals(targetFolder, ignoreCase = true)) return@synchronized
         val items = itemsInFolder(sourceFolder)
         val moves = movesCache().toMutableMap()
         val namesMap = namesCache().toMutableMap()
@@ -1025,7 +1124,7 @@ object GalpediaThumbnailCache {
         item: MediaItem,
         targetPx: Int
     ): Bitmap? = withContext(decodeDispatcher) {
-        if (item.kind == MediaKind.SVG) return@withContext null
+        if (item.kind == MediaKind.SVG || item.kind == MediaKind.LOTTIE) return@withContext null
 
         val safeTarget = max(64, targetPx)
         val key = keyFor(item, safeTarget)
@@ -1034,7 +1133,7 @@ object GalpediaThumbnailCache {
         val decoded: Bitmap? = when (item.kind) {
             MediaKind.PHOTO -> decodeSampledPhoto(context, item, safeTarget)
             MediaKind.VIDEO -> decodeVideoThumbnail(context, item, safeTarget)
-            MediaKind.SVG -> null
+            MediaKind.SVG, MediaKind.LOTTIE -> null
         }
 
         if (decoded != null) {
@@ -1112,7 +1211,11 @@ object GalpediaThumbnailCache {
         val ratio = min(maxSide.toFloat() / w, maxSide.toFloat() / h)
         val outW = max(1, (w * ratio).toInt())
         val outH = max(1, (h * ratio).toInt())
-        return Bitmap.createScaledBitmap(src, outW, outH, true)
+        val scaled = Bitmap.createScaledBitmap(src, outW, outH, true)
+        if (scaled !== src && !src.isRecycled) {
+            src.recycle()
+        }
+        return scaled
     }
 
     private fun openInputStream(context: Context, item: MediaItem) =
