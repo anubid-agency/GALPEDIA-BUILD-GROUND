@@ -292,7 +292,7 @@ fun GalpediaFoldersScreen(
         permissionLauncher.launch(perms)
     }
 
-    // Recheck permissions and scan only if not already cached in memory
+    // Recheck permissions and load from cache or scan on resume
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -330,21 +330,18 @@ fun GalpediaFoldersScreen(
         currentFolder = name
         exitSelection()
         screen = FolderScreenMode.FOLDER
-        revision++
     }
 
     fun backToList() {
         exitSelection()
         currentFolder = null
         screen = FolderScreenMode.LIST
-        revision++
     }
 
     fun openSettings(name: String, from: FolderScreenMode) {
         currentFolder = name
         settingsFrom = from
         screen = FolderScreenMode.SETTINGS
-        revision++
     }
 
     fun closeSettings() {
@@ -354,7 +351,6 @@ fun GalpediaFoldersScreen(
             currentFolder = null
             screen = FolderScreenMode.LIST
         }
-        revision++
     }
 
     // Overlay & screen back stack: dialog/menu -> folder settings -> selection mode -> inside folder
@@ -679,7 +675,9 @@ fun GalpediaFoldersScreen(
                     if (GalpediaFoldersRepository.splitExt(filename).second.isEmpty()) {
                         filename += GalpediaFoldersRepository.splitExt(currentName).second
                     }
-                    if (repo.itemsInFolder(folder).any { repo.realName(it) == filename }) {
+                    if (repo.folderNames().any { it.equals(folder, ignoreCase = true) } &&
+                        repo.itemsInFolder(folder).any { repo.realName(it) == filename }
+                    ) {
                         return@inputAsync "A file with that name already exists in $folder"
                     }
                 } else {
@@ -2018,7 +2016,8 @@ private fun MediaThumbnailContent(
 ) {
     val context = LocalContext.current
 
-    if (item.kind == MediaKind.SVG) {
+    if (item.kind == MediaKind.SVG || item.kind == MediaKind.LOTTIE) {
+        val badgeText = if (item.kind == MediaKind.LOTTIE) "JSON" else "SVG"
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -2027,14 +2026,14 @@ private fun MediaThumbnailContent(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
-                    imageVector = Icons.Default.Code,
+                    imageVector = if (item.kind == MediaKind.LOTTIE) Icons.Default.PlayArrow else Icons.Default.Code,
                     contentDescription = null,
                     tint = DimText,
                     modifier = Modifier.size(if (isCover) 36.dp else 28.dp)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "SVG",
+                    text = badgeText,
                     color = DimText,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
